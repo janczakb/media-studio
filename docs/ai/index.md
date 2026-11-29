@@ -13,7 +13,7 @@ access checks. Turning on chat does not enable automatic analysis of your librar
 | Video analysis | Sample bounded frames and retain timecodes | [Video analysis](/ai/video-analysis) |
 | OCR | Extract text from images and textless PDF pages | [Image and PDF OCR](/ai/ocr) |
 | Text/PDF extraction | Index existing text without a generative AI call | [Content extraction](/search-content-indexing) |
-| Semantic/hybrid search | Find assets by meaning through the configured Meilisearch embedder | [Semantic search](/semantic-search) |
+| Semantic/hybrid search | Find assets by meaning from indexed text and AI metadata through Meilisearch | [Semantic and hybrid search](/semantic-search) |
 | In-app assistant | Discuss indexed file context, use explicit attachments and perform authorized actions | [Assistant](/assistant) |
 | External AI clients | Connect tools such as an MCP client to Studio | [MCP documentation](/mcp) |
 | AI image editing in a form | Preview candidates and explicitly publish the selected result | [Image editing integrations](/ai/image-editing) |

@@ -48,7 +48,7 @@ export function MediaStudio(options: StudioOptions) {
   const label = catalog?.messages.loading??options.localization?.bootstrap?.loading;
   const retryLabel = catalog?.messages.retry??options.localization?.bootstrap?.retry;
   const picker = options.mode === 'picker';
-  return <div className="fms-host" ref={host} data-startup={status} style={{height: '100%', minHeight: 440, position: 'relative'}}>
+  return <div className="fms-host" ref={host} data-startup={status} style={{height: '100%', minHeight: picker ? 0 : 440, position: 'relative'}}>
     {(status !== 'ready'||localeError&&!catalog) && (!externalStartup?.isConnected || status === 'failed'||localeError) && <div slot="startup" role="status" style={{height:'100%',display:'grid',placeContent:'center',fontFamily:'system-ui',fontSize:14}}>
       {status === 'failed'||localeError ? <Button aria-label={retryLabel??'↻'} onPress={() => retry(n => n + 1)}>{retryLabel??'↻'}</Button> : label??<Spinner/>}
     </div>}

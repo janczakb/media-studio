@@ -15,9 +15,8 @@ export declare function AssistantBoundary({ children, configuration, transport, 
     onAction: (action: AssistantAction) => void;
     userName: string;
 }): import("react/jsx-runtime").JSX.Element;
-export declare function AssistantToggle({ rail, locale }: {
+export declare function AssistantToggle({ rail }: {
     rail?: boolean;
-    locale?: string;
 }): import("react/jsx-runtime").JSX.Element | null;
 export declare function AssistantPreviewSlot(): import("react/jsx-runtime").JSX.Element | null;
 export declare function useAssistantPreview(): {

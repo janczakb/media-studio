@@ -7,6 +7,7 @@ FLEX Media Studio is **free for personal, noncommercial use, education and non-p
 
 | Plan | One-time price (USD, before applicable tax) | Coverage |
 | --- | ---: | --- |
+| Personal | **$0** | Personal noncommercial projects, education and non-production evaluation |
 | Single Project | **$99** | One commercial application, including SaaS; development, test and staging included |
 | Unlimited | **$299** | Unlimited own and client projects for one licensee |
 | Business | **$999** | Unlimited scope plus 12 months of priority product support |

@@ -1,9 +1,8 @@
 import type { AiConfiguration, StudioTransport } from '../../contracts';
-export declare function AiPage({ info, error, onRetry, locale, portal, workspace, transport, onOpen, initialSection }: {
+export declare function AiPage({ info, error, onRetry, locale, portal, workspace, transport, initialSection }: {
     initialSection?: 'api' | 'connection';
     workspace: string | undefined;
     transport: StudioTransport;
-    onOpen: (id: string) => void;
     info: AiConfiguration | null;
     error: string;
     onRetry: () => void;

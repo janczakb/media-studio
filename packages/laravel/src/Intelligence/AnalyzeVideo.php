@@ -49,7 +49,7 @@ final class AnalyzeVideo
         $ffprobe = $this->binary('ffprobe');
         $frames = new VideoFrames(app(ProcessExecutor::class), $ffmpeg, $ffprobe);
         $id = hash('sha256', json_encode([$workspace->id, $version->id, $profile['provider'], $profile['model'] ?? null, $profile['max_labels'], $count, $maxDuration, 'video-sampled-v1'], JSON_THROW_ON_ERROR));
-        $lock = Cache::store(config('media-studio.intelligence.cache_store'))->lock('fms:analysis:'.$id, 600);
+        $lock = Cache::store(config('media-studio.intelligence.cache_store') ?? config('media-studio.cache.store'))->lock((string) config('media-studio.cache.prefix', 'fms').':analysis:'.$id, 600);
         if (! $lock->get()) {
             return 'busy';
         }

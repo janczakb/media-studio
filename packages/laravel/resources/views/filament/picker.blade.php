@@ -25,6 +25,9 @@
                         }),
                         pickerSelectionLimit: multipleSelection ? selectionLimit : 1,
                         pickerMultipleSelection: !!multipleSelection,
+                        onPickerLocationChange: options.pickerRememberLocation
+                            ? location => $wire.callSchemaComponentMethod(@js($getKey()), 'rememberStudioLocation', [location]).catch(() => {})
+                            : undefined,
                         onPickerSelectionChange: references => {
                             this.selection = multipleSelection ? references : (references[0] ?? null);
                         },
@@ -40,7 +43,7 @@
         }"
     >
         <div x-ref="studio" class="fms-filament-picker__viewport"></div>
-        <p x-show="!options.multipleSelection && selection && !failed" x-cloak role="status">{{ $getStudioOptions()['selectionMessage'] ?? __('media-studio::editor.selected') }}</p>
+        <p x-show="!options.multipleSelection && selection && !failed" x-cloak role="status"><span x-text="options.selectionMessage ?? @js(__('media-studio::editor.selected'))"></span></p>
         <p x-show="failed" x-cloak role="alert">{{ __('media-studio::editor.load_failed') }}</p>
     </div>
 </x-dynamic-component>

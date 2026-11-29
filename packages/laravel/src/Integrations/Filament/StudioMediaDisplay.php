@@ -5,12 +5,11 @@ declare(strict_types=1);
 namespace UseFlex\MediaStudio\Integrations\Filament;
 
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
-use UseFlex\MediaStudio\Library\MediaReferences;
 
 final class StudioMediaDisplay
 {
     /** @return array<string, array> Assets keyed by the requested pinned reference. */
-    public function resolve(string $workspace, array $values, ?string $thumbnailPreset = null): array
+    public function resolve(string|array $workspace, array $values, ?string $thumbnailPreset = null): array
     {
         $references = [];
         foreach ($values as $value) {
@@ -23,11 +22,9 @@ final class StudioMediaDisplay
         }
 
         try {
-            $principal = StudioPicker::principal();
-            $resolver = app(MediaReferences::class);
             $files = [];
             foreach (array_chunk($references, 120) as $batch) {
-                foreach ($resolver->resolve($principal, $workspace, $batch, availableOnly: true, presentation: true, thumbnailPreset: $thumbnailPreset) as $file) {
+                foreach (StudioWorkspaceScope::resolve($workspace, $batch, availableOnly: true, presentation: true, thumbnailPreset: $thumbnailPreset) as $file) {
                     $files[StudioReference::key($file)] = $file;
                 }
             }

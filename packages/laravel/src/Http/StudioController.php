@@ -7,6 +7,7 @@ namespace UseFlex\MediaStudio\Http;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -24,10 +25,12 @@ use UseFlex\MediaStudio\Integrations\Spatie\SourceIndexer;
 use UseFlex\MediaStudio\Intelligence\ImageInsights;
 use UseFlex\MediaStudio\Library\BrowseOptions;
 use UseFlex\MediaStudio\Library\BulkEntries;
+use UseFlex\MediaStudio\Library\CopiedOriginal;
 use UseFlex\MediaStudio\Library\CreateFolder;
 use UseFlex\MediaStudio\Library\Entries;
 use UseFlex\MediaStudio\Library\EntryOperations;
 use UseFlex\MediaStudio\Library\EntryTags;
+use UseFlex\MediaStudio\Library\FileReplacement;
 use UseFlex\MediaStudio\Library\FilterChoices;
 use UseFlex\MediaStudio\Library\ImageDrawing;
 use UseFlex\MediaStudio\Library\MediaReferences;
@@ -35,6 +38,7 @@ use UseFlex\MediaStudio\Library\PersonalLibrary;
 use UseFlex\MediaStudio\Library\PhotosOptions;
 use UseFlex\MediaStudio\Library\ResolveFolders;
 use UseFlex\MediaStudio\Library\TagDirectory;
+use UseFlex\MediaStudio\Library\ThumbnailProjection;
 use UseFlex\MediaStudio\Library\UploadAsset;
 use UseFlex\MediaStudio\Navigation\FolderNavigation;
 use UseFlex\MediaStudio\Navigation\NavigationOperations;
@@ -42,7 +46,9 @@ use UseFlex\MediaStudio\Processing\ThumbnailProcessor;
 use UseFlex\MediaStudio\Renditions\Renditions;
 use UseFlex\MediaStudio\Search\SearchCards;
 use UseFlex\MediaStudio\Search\SearchController;
+use UseFlex\MediaStudio\Trash\TrashDirectory;
 use UseFlex\MediaStudio\Trash\TreeOperations;
+use UseFlex\MediaStudio\Uploads\AcceptedFiles;
 use UseFlex\MediaStudio\Workspaces\CreateWorkspace;
 use UseFlex\MediaStudio\Workspaces\DefaultWorkspace;
 
@@ -474,12 +480,104 @@ final class StudioController
             'parent' => ['nullable', 'ulid'],
             'file' => ['required', 'file', 'max:'.config('media-studio.upload.max_kilobytes')],
         ]);
-        $key = $request->header('Idempotency-Key');
-        abort_unless(is_string($key) && preg_match('/\A[a-zA-Z0-9_-]{16,128}\z/', $key), 422, 'A valid Idempotency-Key is required.');
+        $key = self::uploadKey($request);
         $parentId = $this->entries->parentId($w->id, $data['parent'] ?? null);
         $entry = $uploads->execute($w, $principal, $parentId, $data['file'], $key);
 
         return response()->json($this->entryCard($w, $entry), 201);
+    }
+
+    public function replaceFile(Request $request, string $workspace, string $entry, UploadAsset $uploads): JsonResponse
+    {
+        $principal = Principal::fromUser($request->user());
+        $data = $request->validate([
+            'revision' => ['required', 'integer', 'min:1'],
+            'file' => ['required', 'file', 'max:'.config('media-studio.upload.max_kilobytes')],
+        ]);
+        $destination = function (bool $lock) use ($request, $principal, $workspace): object {
+            $current = $this->access->resolve($principal, $workspace, write: true, lock: $lock);
+            $permissions = app(StudioPermissions::class);
+            $permissions->authorize($request->user(), 'view', $current);
+            $permissions->authorize($request->user(), 'uploads.create', $current);
+
+            return $current;
+        };
+        $w = $destination(false);
+        $row = $this->managedOriginal($w, $entry);
+        $updated = $uploads->execute($w, $principal, $row->parent_id, $data['file'], self::uploadKey($request),
+            workspaceResolver: $destination, replacement: new FileReplacement((int) $row->id, (int) $data['revision'], $row->name));
+
+        return response()->json($this->entryCard($w, $updated));
+    }
+
+    public function duplicateFile(Request $request, string $workspace, string $entry, UploadAsset $uploads): JsonResponse
+    {
+        $principal = Principal::fromUser($request->user());
+        $data = $request->validate([
+            'revision' => ['required', 'integer', 'min:1'],
+            'name' => ['required', 'string', 'max:191'],
+        ]);
+        $key = self::uploadKey($request);
+        $destination = function (bool $lock) use ($request, $principal, $workspace): object {
+            $current = $this->access->resolve($principal, $workspace, write: true, lock: $lock);
+            app(StudioPermissions::class)->authorize($request->user(), 'files.download', $current);
+            app(StudioPermissions::class)->authorize($request->user(), 'view', $current);
+
+            return $current;
+        };
+        $w = $destination(false);
+        $row = $this->managedOriginal($w, $entry);
+        $uploads->validateName(trim($data['name']));
+        abort_unless((int) $row->revision === (int) $data['revision'], 409, 'The source file changed. Reload before duplicating it.');
+        $version = DB::table('fms_asset_versions')->where('entry_id', $row->id)->where('id', $row->current_version_id)->firstOrFail();
+        AcceptedFiles::assertAllowed($w, trim($data['name']), $version->mime_type);
+        $maximum = (int) config('media-studio.upload.max_kilobytes', 25600) * 1024;
+        abort_if($version->size_bytes > $maximum, 422, 'This file exceeds the copy size limit.');
+        $temp = tmpfile();
+        abort_unless(is_resource($temp), 503);
+        try {
+            $stream = Storage::disk($version->disk)->readStream($version->object_key);
+            abort_unless(is_resource($stream), 404);
+            try {
+                $bytes = stream_copy_to_stream($stream, $temp, $maximum + 1);
+            } finally {
+                fclose($stream);
+            }
+            $path = stream_get_meta_data($temp)['uri'];
+            abort_unless($bytes === (int) $version->size_bytes && $bytes <= $maximum, 409, 'The source changed during copying.');
+            $copy = $uploads->execute(
+                $w, $principal, $row->parent_id, new UploadedFile($path, $data['name'], null, null, true), $key,
+                beforePublish: function () use ($w, $entry, $row): void {
+                    $source = $this->managedOriginal($w, $entry);
+                    abort_unless($source->revision === $row->revision && $source->current_version_id === $row->current_version_id, 409,
+                        'The source file changed. Reload before duplicating it.');
+                },
+                workspaceResolver: $destination,
+                copySource: new CopiedOriginal($version->id, $version->sha256),
+            );
+            abort_if($copy->trashed_at !== null || $copy->purging_at !== null, 410, 'The copy is no longer available.');
+
+            return response()->json($this->entryCard($w, $copy), 201);
+        } finally {
+            fclose($temp);
+        }
+    }
+
+    private function managedOriginal(object $workspace, string $entry): object
+    {
+        $row = $this->entries->resolve($workspace->id, $entry);
+        abort_unless($row->kind === 'file' && $row->current_version_id !== null && $row->trashed_at === null && $row->purging_at === null, 404);
+        $this->sources->managed($row);
+
+        return $row;
+    }
+
+    private static function uploadKey(Request $request): string
+    {
+        $key = $request->header('Idempotency-Key');
+        abort_unless(is_string($key) && preg_match('/\A[a-zA-Z0-9_-]{16,128}\z/', $key), 422, 'A valid Idempotency-Key is required.');
+
+        return $key;
     }
 
     public function content(Request $request, string $workspace, string $entry, ?string $version = null): Response
@@ -490,6 +588,11 @@ final class StudioController
     public function thumbnail(Request $request, string $workspace, string $entry): Response
     {
         return $this->display($request, $workspace, $entry, 'thumbnail');
+    }
+
+    public function trashThumbnail(Request $request, string $workspace, string $entry): Response
+    {
+        return $this->display($request, $workspace, $entry, 'thumbnail', trashed: true);
     }
 
     public function preview(Request $request, string $workspace, string $entry): Response
@@ -517,12 +620,14 @@ final class StudioController
         return app(MediaResponse::class)->stream($request, $record, DeliveryResource::fromRecord($record, $workspace, $version, 'rendition', $preset, $request->boolean('download')));
     }
 
-    private function display(Request $request, string $workspace, string $entry, string $role): Response
+    private function display(Request $request, string $workspace, string $entry, string $role, bool $trashed = false): Response
     {
         $principal = Principal::fromUser($request->user());
         $w = $this->access->resolve($principal, $workspace);
-        $row = $this->entries->resolve($w->id, $entry);
-        abort_unless($row->trashed_at === null && $row->{$role.'_state'} === 'ready' && $row->{$role.'_version_id'} === $row->current_version_id, 404);
+        $row = $trashed
+            ? app(TrashDirectory::class)->thumbnailEntry((int) $w->id, $entry)
+            : $this->entries->resolve($w->id, $entry);
+        abort_unless(($trashed || $row->trashed_at === null) && $row->{$role.'_state'} === 'ready' && $row->{$role.'_version_id'} === $row->current_version_id, 404);
         abort_if($request->filled('v') && $request->query('v') !== $row->current_version_id, 404);
         $this->sources->readable($w, $principal, $row);
         $mime = $role === 'thumbnail' ? $this->sources->thumbnailMime($w, $principal, $row) : $this->sources->previewMime($w, $principal, $row);
@@ -549,7 +654,7 @@ final class StudioController
         }
         abort_unless(in_array($mime, Renditions::IMAGE_MIMES, true), 404);
         $resource = new DeliveryResource($disk, $key, $mime, $row->name, $workspace, $row->current_version_id, $role, $row->{$role.'_preset'});
-        if (($redirect = app(Delivery::class)->redirect($resource)) !== null) {
+        if (! $trashed && ($redirect = app(Delivery::class)->redirect($resource)) !== null) {
             return $redirect;
         }
         $stream = Storage::disk($disk)->readStream($key);
@@ -588,7 +693,7 @@ final class StudioController
         ], $rows);
         $thumbnail = request()->validate(['thumbnailPreset' => ['nullable', 'string', 'regex:/\A[a-zA-Z][a-zA-Z0-9_-]{0,63}\z/']]);
 
-        return app(\UseFlex\MediaStudio\Library\ThumbnailProjection::class)->apply($workspace->public_id, $cards, $thumbnail['thumbnailPreset'] ?? null);
+        return app(ThumbnailProjection::class)->apply($workspace->public_id, $cards, $thumbnail['thumbnailPreset'] ?? null);
     }
 
     /** @param array{items: list<object>, nextCursor: ?string, previousCursor?: ?string, hasMore: bool} $page */
@@ -633,9 +738,9 @@ final class StudioController
         $details['canEditTags'] = $row->source_kind === 'managed' && $details['trashedAt'] === null
             && in_array($w->role, ['owner', 'admin', 'editor'], true)
             && $permissions->allows($actor, 'write', $w) && $permissions->allows($actor, 'tags.manage', $w);
-        if ($row->media_type === 'image' && $details['versionId'] === $row->current_version_id && $details['trashedAt'] === null
+        if (in_array($row->media_type, ['image', 'video'], true) && $details['versionId'] === $row->current_version_id && $details['trashedAt'] === null
             && $permissions->allows($actor, 'ai.view', $w)) {
-            $insights = app(ImageInsights::class)->forEntry($row);
+            $insights = app(ImageInsights::class)->forEntry($row, $permissions->allows($actor, 'ai.review', $w));
             if ($insights !== []) {
                 $details['imageInsights'] = $insights;
             }

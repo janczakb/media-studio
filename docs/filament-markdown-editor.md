@@ -45,3 +45,11 @@ MarkdownStudio::attach(
 The result is standard Markdown with a stable, authenticated URL. Select an
 available rendition in **Image version** to use that conversion. Markdown does
 not carry responsive image attributes. See [editor access and retention](/filament-editors#access-and-retention).
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

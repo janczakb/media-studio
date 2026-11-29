@@ -28,7 +28,7 @@ final class AnalyzeImage
             return config('media-studio.intelligence.input.missing') === 'skip' ? 'skipped_input' : 'waiting_input';
         }
         $id = hash('sha256', json_encode([$workspace->id, $entry->id, $entry->current_version_id, $source->disk, $source->object_key, $source->sha256 ?? null, 'prepared-jpeg-v2', $profile['provider'], $profile['model'] ?? null, $profile['region'] ?? null, $profile['max_labels'], 'image-analysis-v1'], JSON_THROW_ON_ERROR));
-        $lock = Cache::store(config('media-studio.intelligence.cache_store'))->lock('fms:analysis:'.$id, 120);
+        $lock = Cache::store(config('media-studio.intelligence.cache_store') ?? config('media-studio.cache.store'))->lock((string) config('media-studio.cache.prefix', 'fms').':analysis:'.$id, 120);
         if (! $lock->get()) {
             return 'busy';
         }

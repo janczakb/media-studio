@@ -1,7 +1,7 @@
 ---
-title: "FLEX Media Studio"
+title: "Self-hosted media library for Laravel & Filament"
 sidebarTitle: "Home"
-description: "Collect, organize, preview and share media in your own Laravel application."
+description: "Self-hosted media library and Filament media manager for Laravel. Reuse assets in forms and editors, connect Spatie or S3 storage, and enable AI search."
 mode: "custom"
 ---
 
@@ -12,7 +12,7 @@ mode: "custom"
       <span aria-hidden="true">›</span>
     </a>
     <h1 id="fms-landing-title">All your media, organized<br/>in one place</h1>
-    <p>Collect, organize and find the files you work with every day.<br className="fms-desktop-break"/> Run your own Studio or add it to your Laravel app.</p>
+    <p>Collect, organize and find the files you work with every day.<br className="fms-desktop-break"/> Run it in Laravel or open it directly from your Filament panel.</p>
     <div className="fms-landing-actions">
       <a className="fms-landing-button primary" href="/installation">
         <span className="fms-button-label">Install Media Studio</span><span className="fms-button-chevron" aria-hidden="true">›</span>
@@ -382,14 +382,91 @@ mode: "custom"
       </ul>
     </div>
   </section>
-  <section className="fms-landing-cta fms-landing-wrap">
-    <img src="/art/folder-brand.svg" alt="" width="82" height="82" loading="lazy"/>
-    <h2>Make room for your media</h2>
-    <p>Set up Studio and add your first workspace.</p>
-    <a className="fms-landing-button primary" href="/installation">
-      Read the installation guide
-      <span aria-hidden="true">→</span>
-    </a>
+  <section id="faq" className="fms-landing-wrap fms-landing-faq" aria-labelledby="fms-faq-title">
+    <div className="fms-faq-heading">
+      <h2 id="fms-faq-title">Frequently asked questions</h2>
+      <p>How Studio fits into Laravel, Filament and your existing media workflow.</p>
+    </div>
+    <div className="fms-faq-list">
+      <Accordion title="Is FLEX Media Studio free?">
+        <p>Yes. Personal noncommercial projects, education and non-production evaluation are free. Business production requires a commercial license, including internal tools, client apps and SaaS. Install from public Composer packages without an activation key. <a href="/licensing">Read the licensing guide</a>.</p>
+      </Accordion>
+      <Accordion title="Can I use Studio as a media manager inside Filament?">
+        <p>Yes. Register the Studio panel plugin to add an authenticated library page to your Filament menu. Add the media picker or upload field to forms, Media Column to tables, Media Entry to infolists, and Studio attachments to RichEditor or MarkdownEditor. <a href="/filament">Explore the Filament components</a>.</p>
+      </Accordion>
+      <Accordion title="Can I use Media Studio in Laravel without Filament?">
+        <p>Yes. Use Laravel authentication with the embeddable Studio interface, or enable Studio’s standalone account module. Filament and FLEX Fields are optional integrations. <a href="/installation">Choose an installation path</a>.</p>
+      </Accordion>
+      <Accordion title="Can I connect an existing Spatie Media Library or S3 bucket?">
+        <p>Yes. Studio indexes configured Spatie Media Library collections and conversions, as well as existing local and S3 disks. Originals stay with their source. For new managed uploads, you can configure private Laravel storage or direct multipart uploads to S3. <a href="/spatie-media-library">Connect Spatie Media Library</a> or <a href="/existing-disk-sources">index a storage disk</a>.</p>
+      </Accordion>
+      <Accordion title="How does Studio browse large media libraries?">
+        <p>Browsing uses an indexed catalog, cursor pagination and virtualized folders and file views. S3 inventory and source synchronization run separately from browsing. Configure background workers for thumbnails and other media processing. <a href="/operations">See deployment and processing options</a>.</p>
+      </Accordion>
+      <Accordion title="Can tenants share a Studio installation and keep their media separate?">
+        <p>Yes. Studio scopes workspaces to the configured tenant and enforces workspace membership and operation permissions server-side. The Filament adapter can use the current panel’s tenant and authenticated routes. <a href="/filament-tenancy">Configure Filament tenancy</a>.</p>
+      </Accordion>
+      <Accordion title="Does selecting an existing file create another copy?">
+        <p>Selection stores an asset and version reference, so the same upload can serve multiple records. You can limit a picker to a workspace, folder or file type and choose whether users may upload from it. <a href="/filament-media-references">See how references work</a>.</p>
+      </Accordion>
+      <Accordion title="What can AI search and media analysis do?">
+        <p>Enable semantic search to find assets by meaning, or configure OCR and automatic labels for supported files. The optional assistant can work with files and folders the user is allowed to access. Search by name, tags and filters is available without an AI provider. <a href="/ai">Explore Studio AI</a>.</p>
+      </Accordion>
+    </div>
+  </section>
+  <section id="pricing" className="fms-landing-pricing" aria-labelledby="fms-pricing-title">
+    <div className="fms-landing-wrap">
+      <div className="fms-pricing-heading">
+        <h2 id="fms-pricing-title">Free for personal use</h2>
+        <p>Install Studio for personal projects, education or evaluation. Choose a license when you use it in business production.</p>
+      </div>
+      <div className="fms-pricing-layout">
+        <div role="group" className="fms-plan-personal" aria-labelledby="fms-plan-personal">
+          <div className="fms-personal-heading">
+            <h3 id="fms-plan-personal">Personal</h3>
+            <img noZoom src="/art/folder-brand.svg" alt="" width="48" height="48" loading="lazy"/>
+          </div>
+          <p className="fms-plan-price"><strong>$0</strong><span>Free for noncommercial use</span></p>
+          <p>Build a private library, use Studio for learning or teaching, or evaluate it before moving to production.</p>
+          <a className="fms-plan-link" href="/installation">Install for free <span aria-hidden="true">→</span></a>
+        </div>
+        <div className="fms-pricing-commercial" role="group" aria-labelledby="fms-commercial-title">
+          <div className="fms-commercial-heading">
+            <h3 id="fms-commercial-title">Commercial licenses</h3>
+            <p>One-time payment</p>
+          </div>
+          <div className="fms-pricing-grid">
+            <div role="group" className="fms-plan" aria-labelledby="fms-plan-single">
+              <h4 id="fms-plan-single">Single Project</h4>
+              <p className="fms-plan-price"><strong>$99</strong></p>
+              <p className="fms-plan-scope">One production application</p>
+              <p>Run one SaaS product or internal tool. Covers all tenants and deployments of that product.</p>
+              <a className="fms-plan-link" href="https://shop.bjanczak.com/checkout/buy/b087c01b-c85e-415a-af05-90690053c7d3">Choose Single Project <span aria-hidden="true">↗</span></a>
+            </div>
+            <div role="group" className="fms-plan" aria-labelledby="fms-plan-unlimited">
+              <h4 id="fms-plan-unlimited">Unlimited</h4>
+              <p className="fms-plan-price"><strong>$299</strong></p>
+              <p className="fms-plan-scope">Unlimited projects</p>
+              <p>Use Studio in all your own applications and ship it as part of apps you build for clients.</p>
+              <a className="fms-plan-link" href="https://shop.bjanczak.com/checkout/buy/b087c01b-c85e-415a-af05-90690053c7d3">Choose Unlimited <span aria-hidden="true">↗</span></a>
+            </div>
+            <div role="group" className="fms-plan" aria-labelledby="fms-plan-business">
+              <h4 id="fms-plan-business">Business</h4>
+              <p className="fms-plan-price"><strong>$999</strong></p>
+              <p className="fms-plan-scope">Unlimited + priority support</p>
+              <p>Includes the full Unlimited license and 12 months of priority product support.</p>
+              <a className="fms-plan-link" href="https://shop.bjanczak.com/checkout/buy/b087c01b-c85e-415a-af05-90690053c7d3">Choose Business <span aria-hidden="true">↗</span></a>
+            </div>
+          </div>
+          <ul className="fms-pricing-included" aria-label="Included in every commercial license">
+            <li>All Studio features</li>
+            <li>12 months of updates</li>
+            <li>Perpetual use of covered versions</li>
+          </ul>
+        </div>
+      </div>
+      <p className="fms-pricing-terms">Prices are in USD before tax. Select your plan at checkout. <a href="/licensing">Read the full license and support terms</a>.</p>
+    </div>
   </section>
   <div role="contentinfo" className="fms-landing-footer">
     <div className="fms-landing-wrap">

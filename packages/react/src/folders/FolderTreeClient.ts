@@ -41,6 +41,8 @@ export interface FolderTreeSnapshot {
 }
 export interface FolderTreeOptions {
     pageSize?: number;
+    /** UI boundary for a scoped picker; server selection authorization is separate. */
+    scopeRoot?: string | undefined;
     /** Idle response pages. Expanded outlines remain resident within branch/window limits. */
     cachedPages?: number;
     concurrency?: number;
@@ -67,7 +69,10 @@ export class FolderTreeClient {
     private pageSize: number;
     private cachedPages: number;
     private concurrency: number;
+    readonly scopeRoot: string | undefined;
     constructor(readonly workspace: string, private browse: StudioTransport['browse'], options: FolderTreeOptions = {}) {
+        this.scopeRoot = options.scopeRoot;
+        if (this.scopeRoot) this.root = {id:this.scopeRoot,name:''};
         const bounded = (value: number | undefined, fallback: number, minimum: number, maximum: number) => Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.floor(value!))) : fallback;
         this.pageSize = bounded(options.pageSize, 50, 10, 100);
         this.cachedPages = bounded(options.cachedPages, CACHE_PAGES, 4, Math.min(32, Math.floor(1800 / this.pageSize)));
@@ -148,6 +153,7 @@ export class FolderTreeClient {
             listener();
     }
     restore(ids: readonly (string | null)[]) {
+        if (this.scopeRoot) ids = [];
         this.restoring = true;
         this.expanded = new Set(ids.filter(id => id === null || typeof id === 'string' && id.length <= 128).slice(0, MAX_EXPANDED));
         if (this.expanded.size)
@@ -157,7 +163,10 @@ export class FolderTreeClient {
         this.publish();
     }
     reveal(path: readonly FolderSummary[], collapsed = path.length > 8) {
-        const root = collapsed ? path.at(-1) ?? null : null;
+        const scopeIndex = this.scopeRoot ? path.findIndex(folder => folder.id === this.scopeRoot) : -1;
+        if (scopeIndex >= 0) path = path.slice(scopeIndex);
+        const scopedRoot = this.scopeRoot ? path.find(folder => folder.id === this.scopeRoot) ?? {id:this.scopeRoot,name:this.root?.id===this.scopeRoot?this.root.name:''} : null;
+        const root = collapsed ? path.at(-1) ?? scopedRoot : scopedRoot;
         const changed = this.root?.id !== root?.id;
         this.root = root;
         this.path = path.slice(-8).map(folder => ({ ...folder }));
@@ -451,7 +460,7 @@ export class FolderTreeClient {
     destroy() { this.suspend(); this.expanded.clear(); this.path = []; this.listeners.clear(); this.branches.clear(); }
 }
 /** Observe successful writes at the transport boundary, including custom transports. */
-export function createFolderTreeTransport(source: StudioTransport, options: FolderTreeOptions = {}) {
+export function createFolderTreeTransport(source: StudioTransport, options: FolderTreeOptions | ((workspace:string)=>FolderTreeOptions) = {}) {
     const clients = new Map<string, FolderTreeClient>();
     const tree = (workspace: string) => {
         let client = clients.get(workspace);
@@ -460,7 +469,7 @@ export function createFolderTreeTransport(source: StudioTransport, options: Fold
             clients.set(workspace, client);
             return client;
         }
-        client = new FolderTreeClient(workspace, source.browse.bind(source), options);
+        client = new FolderTreeClient(workspace, source.browse.bind(source), typeof options === 'function' ? options(workspace) : options);
         clients.set(workspace, client);
         if (clients.size > 4) {
             const oldest = clients.keys().next().value!;

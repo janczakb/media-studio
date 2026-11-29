@@ -1,3 +1,4 @@
+import {words} from '../locales';
 import {captureStatus,summarizeCaptures} from '../core/capture-status';
 import {pinterestOriginal} from '../core/pinterest-image';
 import {normalizeShortcuts,shortcutActions} from '../core/shortcuts';
@@ -46,6 +47,7 @@ async function ownMessage(m:Record<string,unknown>):Promise<unknown>{switch(m.ty
  case 'jobs.all':{const op=string(m.operation,12);if(!['pause','resume'].includes(op))throw new Error('Invalid operation');for(const job of await list<Job>('jobs'))await action(job.id,op as 'pause'|'resume');return true;}
  case 'jobs.clear':await clearFinished();return true;
  case 'preferences':{const v=object(m.value),current=await preferences();const p:Preferences={...current,locale:v.locale==='pl'?'pl':'en',theme:['light','dark','system'].includes(String(v.theme))?v.theme as Preferences['theme']:current.theme,highResolution:v.highResolution===true,askDestination:v.askDestination===true,retina:v.retina===true,altRightClick:v.altRightClick===true,quickMode:['off','dock','popup'].includes(String(v.quickMode))?v.quickMode as Preferences['quickMode']:'off',screenshotFormat:v.screenshotFormat==='jpeg'?'jpeg':'png',scrollDelay:Math.max(500,Math.min(3000,Number(v.scrollDelay)||600)),maxDownloadBytes:Math.max(1048576,Math.min(128*1048576,Number(v.maxDownloadBytes)||current.maxDownloadBytes)),concurrency:Math.floor(Math.max(1,Math.min(3,Number(v.concurrency)||2))),shortcuts:normalizeShortcuts(v.shortcuts),browserSession:v.browserSession===true,excludedUrls:Array.isArray(v.excludedUrls)?v.excludedUrls.map(x=>string(x)).slice(0,200):current.excludedUrls,excludedHosts:Array.isArray(v.excludedHosts)?v.excludedHosts.map(x=>string(x,253)).slice(0,200):current.excludedHosts};await ext.storage.local.set({preferences:p});
+  if(p.locale!==current.locale)await refreshContextMenus(p.locale).catch(()=>{});
   const tabs=await ext.tabs.query({});
   await Promise.allSettled(tabs.filter(tab=>tab.id&&tab.url&&httpUrl(tab.url)).map(tab=>content(tab.id!,'content.quick',{prefs:p})));
   return p;}
@@ -128,21 +130,24 @@ async function contentMessage(m:Record<string,unknown>,sender:MessageSender):Pro
 ext.runtime.onMessage.addListener((message,sender,respond)=>{if(sender.id!==ext.runtime.id)return;let m:Record<string,unknown>;try{m=object(message);}catch{return;}const own=!sender.tab&&sender.url?.startsWith(ext.runtime.getURL(''))||sender.url?.startsWith(ext.runtime.getURL('manager.html'))||sender.url?.startsWith(ext.runtime.getURL('popup.html'));
  const task=own?ownMessage(m):sender.tab?contentMessage(m,sender):Promise.reject(new Error('Untrusted message.'));
  void task.then(data=>respond({ok:true,data}),e=>respond({ok:false,error:e instanceof Error?e.message:'Capture failed.'}));return true;});
-ext.runtime.onInstalled.addListener(() => {
- void ext.contextMenus.removeAll().then(() => {
-  const menus = [
-   ['save', 'Save file to FLEX Capture', ['image', 'video', 'audio', 'link']],
-   ['bookmark', 'Save URL', ['page', 'link']],
-   ['selection', 'Save selected text', ['selection']],
-   ['batch', 'Batch save', ['page']],
-   ['area', 'Capture area', ['page']],
-   ['visible', 'Capture visible', ['page']],
-   ['full', 'Capture page', ['page']],
+async function refreshContextMenus(locale: Preferences['locale']): Promise<void> {
+ const t=words(locale);
+ await ext.contextMenus.removeAll();
+ const menus = [
+   ['save', t.menuSave, ['image', 'video', 'audio', 'link']],
+   ['bookmark', t.menuBookmark, ['page', 'link']],
+   ['selection', t.menuSelection, ['selection']],
+   ['batch', t.menuBatch, ['page']],
+   ['area', t.menuArea, ['page']],
+   ['visible', t.menuVisible, ['page']],
+   ['full', t.menuFull, ['page']],
   ] as const;
   for (const [id, title, contexts] of menus) {
    ext.contextMenus.create({id, title, contexts: [...contexts], documentUrlPatterns: ['http://*/*', 'https://*/*']});
   }
- });
+}
+ext.runtime.onInstalled.addListener(() => {
+ void preferences().then(p => refreshContextMenus(p.locale)).catch(()=>{});
  void ext.alarms.create('flex-capture-queue', {periodInMinutes: 0.5});
 });
 

@@ -103,3 +103,11 @@ StudioMediaPicker::make('attachments')
 Persist a nullable string for one file or cast the model attribute to array for
 multiple files. [References and picker behavior](/filament-media-references)
 explains cancellation, count validation, stale references and usage tracking.
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

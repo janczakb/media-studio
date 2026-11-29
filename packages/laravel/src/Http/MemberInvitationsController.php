@@ -49,7 +49,10 @@ final class MemberInvitationsController
             return ['id' => $id, 'workspace' => $w->name];
         }, 3);
         $url = url(trim((string) config('media-studio.routes.prefix'), '/').'/invitations/'.$token);
-        StudioMail::raw('You have been invited to '.$result['workspace'].'. Sign in with '.$email.' and accept your invitation: '.$url, fn ($mail) => $mail->to($email)->subject('Invitation to '.$result['workspace']));
+        StudioMail::raw(
+            __('media-studio::pages.invitation_email', ['workspace' => $result['workspace'], 'email' => $email, 'url' => $url]),
+            fn ($mail) => $mail->to($email)->subject(__('media-studio::pages.invitation_subject', ['workspace' => $result['workspace']])),
+        );
 
         return response()->json(['id' => $result['id']], 201);
     }
@@ -94,7 +97,7 @@ final class MemberInvitationsController
 
         return $request->expectsJson()
             ? response()->json(['accepted' => true])
-            : redirect((string) config('media-studio.members.accept_redirect', '/'))->with('status', 'Invitation accepted.');
+            : redirect((string) config('media-studio.members.accept_redirect', '/'))->with('status', __('media-studio::pages.invitation_accepted'));
     }
 
     private function invitation(Request $request, string $token, bool $lock = false): object

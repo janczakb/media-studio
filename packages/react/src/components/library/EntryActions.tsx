@@ -1,5 +1,5 @@
 import {Button, Dropdown, Label} from '@heroui/react';
-import {Delete02Icon, Download01Icon, FolderMoveToIcon, InformationCircleIcon, Link01Icon, MoreHorizontalIcon, PencilEdit02Icon, StarIcon, ViewIcon, Share08Icon} from '@hugeicons/core-free-icons';
+import {Copy01Icon, Upload01Icon, Delete02Icon, Download01Icon, FolderMoveToIcon, InformationCircleIcon, Link01Icon, MoreHorizontalIcon, PencilEdit02Icon, StarIcon, ViewIcon, Share08Icon} from '@hugeicons/core-free-icons';
 import {useState} from 'react';
 import type {Entry} from '../../contracts';
 import {Icon, type Messages} from '../../ui';
@@ -12,6 +12,8 @@ export type EntryActionHandlers = {
   trash?: (entry: Entry) => void;
   download?: (entry: Entry) => void;
   copy?: (entry: Entry) => void;
+  replaceFile?: (entry: Entry) => void;
+  duplicateFile?: (entry: Entry) => void;
   optimize?: (entry: Entry) => void;
 };
 
@@ -38,6 +40,7 @@ export function EntryActions({entry, portal, t, handlers, open, toggle, pending,
 
 export function entryActionItems(entry:Entry,t:Messages,handlers:EntryActionHandlers,open:(()=>void)|undefined,toggle:(()=>void)|undefined,pending:boolean){
   const editable = !entry.trashedAt && !entry.readOnly;
+  const managedFile = editable && entry.kind === 'file' && !!entry.versionId;
   const processing = entry.mediaType === 'video' && ['queued', 'processing'].includes(entry.previewState ?? '');
   const favorite = entry.starred ? t.unfavorite : t.favorite;
   const actions = [
@@ -49,6 +52,8 @@ export function entryActionItems(entry:Entry,t:Messages,handlers:EntryActionHand
     {id: 'move', text: t.move, icon: FolderMoveToIcon, run: editable ? handlers.move : undefined},
     {id: 'download', text: t.download, icon: Download01Icon, run: !entry.trashedAt && (entry.kind !== 'folder' || handlers.downloadFolders !== false) ? handlers.download : undefined},
     {id: 'optimize', text: t.optimize, icon: PencilEdit02Icon, run: editable && ['image/jpeg', 'image/png', 'image/webp', 'image/avif'].includes(entry.mimeType ?? '') ? handlers.optimize : undefined},
+    {id: 'duplicate-file', text: t.duplicateFile, icon: Copy01Icon, run: managedFile ? handlers.duplicateFile : undefined},
+    {id: 'replace-file', text: t.replaceFile, icon: Upload01Icon, run: managedFile ? handlers.replaceFile : undefined},
     {id: 'trash', text: t.moveToTrash, icon: Delete02Icon, run: editable ? handlers.trash : undefined},
   ];
   return actions.filter(action=>action.run);

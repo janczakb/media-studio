@@ -48,7 +48,7 @@ export function FileComments({workspace,entry,transport,t,portal,controls}:{work
     {controls&&createPortal(<Tooltip delay={300}>
       <Dropdown>
         <Button size="sm" isIconOnly variant={filter==='all'?'secondary':'primary'} aria-label={t.commentsFilter} className="fms-comment-filter"><Icon icon={FilterHorizontalIcon} size={18}/></Button>
-        <Dropdown.Popover UNSTABLE_portalContainer={overlayRoot??portal}>
+        <Dropdown.Popover placement="bottom end" UNSTABLE_portalContainer={overlayRoot??portal}>
           <Dropdown.Menu aria-label={t.commentsFilter} selectionMode="single" disallowEmptySelection selectedKeys={[filter]} onSelectionChange={keys=>{if(keys!=='all')setFilter(String([...keys][0]));}}>
             <Dropdown.Item id="all">{t.commentsAll}</Dropdown.Item>
             <Dropdown.Item id="open">{t.commentsOpen}</Dropdown.Item>

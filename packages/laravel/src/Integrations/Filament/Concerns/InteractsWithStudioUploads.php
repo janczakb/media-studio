@@ -11,8 +11,9 @@ use Filament\Support\Enums\Width;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Attributes\Renderless;
@@ -21,18 +22,20 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use UseFlex\MediaStudio\Access\StudioPermissions;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
-use UseFlex\MediaStudio\Library\Entries;
-use UseFlex\MediaStudio\Library\MediaReferences;
-use UseFlex\MediaStudio\Library\ThumbnailProjection;
-use UseFlex\MediaStudio\Library\UploadAsset;
 use UseFlex\MediaStudio\Integrations\Filament\StudioFolderScope;
-use UseFlex\MediaStudio\Integrations\Filament\StudioReferenceSelection;
 use UseFlex\MediaStudio\Integrations\Filament\StudioPicker;
 use UseFlex\MediaStudio\Integrations\Filament\StudioReference;
+use UseFlex\MediaStudio\Integrations\Filament\StudioReferenceSelection;
+use UseFlex\MediaStudio\Integrations\Filament\StudioWorkspaceScope;
+use UseFlex\MediaStudio\Library\Entries;
+use UseFlex\MediaStudio\Library\ThumbnailProjection;
+use UseFlex\MediaStudio\Library\UploadAsset;
 
 trait InteractsWithStudioUploads
 {
-    private string|Closure $studioWorkspace;
+    use ConfiguresStudioPickerNavigation;
+
+    private string|array|Closure $studioWorkspace;
 
     private string|Closure|null $studioFolder = null;
 
@@ -49,6 +52,16 @@ trait InteractsWithStudioUploads
 
     private bool|Closure $studioLibraryEnabled = true;
 
+    private bool|Closure $pickerUploadEnabled = false;
+
+    /** Allow uploads in Choose media independently of the field's direct upload control. */
+    public function allowPickerUpload(bool|Closure $enabled = true): static
+    {
+        $this->pickerUploadEnabled = $enabled;
+
+        return $this;
+    }
+
     private ?Closure $studioPickerConfiguration = null;
 
     private bool|Closure $studioPersistImmediately = false;
@@ -58,6 +71,7 @@ trait InteractsWithStudioUploads
     private string $studioMetadataKey = '';
 
     private array $studioMetadata = [];
+
     private string|Closure|null $studioThumbnailPreset = null;
 
     public function studioThumbnailPreset(string|Closure|null $preset): static
@@ -152,10 +166,20 @@ trait InteractsWithStudioUploads
 
     private function studioWorkspaceId(): string
     {
+        return StudioWorkspaceScope::normalize($this->studioWorkspaceScope())[0];
+    }
+
+    private function studioWorkspaceScope(): string|array
+    {
         $value = $this->evaluate($this->studioWorkspace);
-        abort_unless(is_string($value) && Str::isUlid($value), 422, 'Configure a valid Studio workspace.');
+        StudioWorkspaceScope::normalize($value);
 
         return $value;
+    }
+
+    private function studioSelectionFolders(): array
+    {
+        return $this->configuredStudioPickerFolders($this->studioWorkspaceScope(), $this->studioFolderId($this->studioBrowseFolder), $this->studioFolderId($this->studioBrowseScope));
     }
 
     private function studioFolderId(string|Closure|null $folder): ?string
@@ -167,7 +191,7 @@ trait InteractsWithStudioUploads
     }
 
     public function studio(
-        string|Closure $workspace,
+        string|array|Closure $workspace,
         string $moduleUrl,
         ?string $stylesheetUrl = null,
         string|Closure|null $uploadFolder = null,
@@ -179,6 +203,9 @@ trait InteractsWithStudioUploads
             throw new InvalidArgumentException('Studio requires a workspace ULID and, optionally, a folder ULID.');
         }
 
+        if (is_array($workspace)) {
+            StudioWorkspaceScope::normalize($workspace);
+        }
         $this->studioWorkspace = $workspace;
         $this->studioFolder = $uploadFolder;
         $this->studioGenerateRenditions = $generateRenditions;
@@ -201,49 +228,28 @@ trait InteractsWithStudioUploads
             ->modalWidth(Width::SevenExtraLarge)
             ->extraModalWindowAttributes(['class' => 'fms-filament-picker-modal'])
             ->modalSubmitActionLabel(__('media-studio::editor.use_file'))
-            ->schema(function () use ($moduleUrl, $stylesheetUrl): array {
-                $picker = StudioPicker::make('reference')->hiddenLabel()->required()
-                    ->studio($this->studioWorkspaceId(), $moduleUrl, $stylesheetUrl)
-                    ->folders($this->studioFolderId($this->studioBrowseFolder), $this->studioFolderId($this->studioBrowseScope))
-                    ->acceptedMimeTypes($this->pickerMimeTypes())->allowUpload(false)
-                    ->thumbnailPreset($this->getStudioThumbnailPreset())
-                    ->selectionMessage(__('media-studio::editor.file_selected'));
-                if ($this->isMultiple()) {
-                    $picker->selectionLimit(min(120, $this->getMaxFiles() ?? 20))
-                        ->required($this->isRequired() || ($this->getMinFiles() ?? 0) > 0)
-                        ->rules(['array', 'min:'.max($this->isRequired() ? 1 : 0, $this->getMinFiles() ?? 0), 'max:'.min(120, $this->getMaxFiles() ?? 20)]);
-                    $picker->selectedReferences(array_values(array_filter(array_map(
-                        static fn (mixed $file): ?array => is_string($file) ? StudioReference::parse($file) : null,
-                        Arr::wrap($this->getRawState()),
-                    ))));
-                }
-                if ($this->studioPickerConfiguration !== null) {
-                    $this->evaluate($this->studioPickerConfiguration, ['picker' => $picker]);
-                }
-
-                return [$picker];
-            })
-            ->action(function (array $data): void {
+            ->schema(fn (): array => [$this->makeStudioUploadPicker($moduleUrl, $stylesheetUrl)])
+            ->action(function (array $data) use ($moduleUrl, $stylesheetUrl): void {
                 abort_unless($this->isStudioLibrarySelectionEnabled(), 403);
                 $selected = $this->isMultiple() ? ($data['reference'] ?? []) : [$data['reference'] ?? []];
                 if (! is_array($selected) || ! array_is_list($selected) || count($selected) < ($this->isMultiple() ? max($this->isRequired() ? 1 : 0, $this->getMinFiles() ?? 0) : 1) || count($selected) > 120) {
                     throw ValidationException::withMessages(['reference' => __('media-studio::editor.file_unavailable')]);
                 }
+                $this->makeStudioUploadPicker($moduleUrl, $stylesheetUrl)->assertSelectedReferences($selected);
                 $workspace = $this->studioWorkspaceId();
                 $state = [];
                 Validator::make(['references' => $selected], [
                     'references.*' => ['required', 'array:assetId,versionId,workspaceId,rendition'],
                     'references.*.assetId' => ['required', 'ulid'],
                     'references.*.versionId' => ['required', 'ulid'],
-                    'references.*.workspaceId' => ['nullable', 'in:'.$workspace],
+                    'references.*.workspaceId' => ['nullable', Rule::in(StudioWorkspaceScope::normalize($this->studioWorkspaceScope()))],
                     'references.*.rendition' => ['nullable', 'string', 'regex:/\\A[a-zA-Z][a-zA-Z0-9_-]{0,63}\\z/'],
                 ])->validate();
-                $resolver = app(MediaReferences::class);
-                $files = $resolver->resolve(StudioPicker::principal(), $workspace, $selected, presentation: true);
+                $files = StudioWorkspaceScope::resolve($this->studioWorkspaceScope(), $selected, presentation: true);
                 $originals = array_values(array_map(static fn (array $reference): array => array_diff_key($reference, ['rendition' => true]),
                     array_filter($selected, static fn (array $reference): bool => isset($reference['rendition']))));
-                $originalFiles = $originals === [] ? [] : $resolver->resolve(StudioPicker::principal(), $workspace, $originals);
-                StudioFolderScope::assert($workspace, $files, $this->studioFolderId($this->studioBrowseScope));
+                $originalFiles = $originals === [] ? [] : StudioWorkspaceScope::resolve($this->studioWorkspaceScope(), $originals);
+                StudioWorkspaceScope::assertFolders($files, $workspace, $this->studioSelectionFolders());
                 foreach ([...$files, ...$originalFiles] as $file) {
                     abort_unless($this->allowsMime($file['mimeType']), 422, __('media-studio::editor.unsupported_type'));
                 }
@@ -295,6 +301,31 @@ trait InteractsWithStudioUploads
         return $this;
     }
 
+    private function makeStudioUploadPicker(string $moduleUrl, ?string $stylesheetUrl): StudioPicker
+    {
+        $picker = StudioPicker::make('reference')->hiddenLabel()->required()
+            ->studio($this->studioWorkspaceScope(), $moduleUrl, $stylesheetUrl)
+            ->folders($this->studioFolderId($this->studioBrowseFolder), $this->studioFolderId($this->studioBrowseScope))
+            ->acceptedMimeTypes($this->pickerMimeTypes())->allowUpload((bool) $this->evaluate($this->pickerUploadEnabled))
+            ->thumbnailPreset($this->getStudioThumbnailPreset())
+            ->selectionMessage(__('media-studio::editor.file_selected'));
+        $this->applyStudioPickerNavigation($picker)->workspaceFolders($this->studioSelectionFolders());
+        if ($this->isMultiple()) {
+            $picker->selectionLimit(min(120, $this->getMaxFiles() ?? 20))
+                ->required($this->isRequired() || ($this->getMinFiles() ?? 0) > 0)
+                ->rules(['array', 'min:'.max($this->isRequired() ? 1 : 0, $this->getMinFiles() ?? 0), 'max:'.min(120, $this->getMaxFiles() ?? 20)]);
+            $picker->selectedReferences(array_values(array_filter(array_map(
+                static fn (mixed $file): ?array => is_string($file) ? StudioReference::parse($file) : null,
+                Arr::wrap($this->getRawState()),
+            ))));
+        }
+        if ($this->studioPickerConfiguration !== null) {
+            $this->evaluate($this->studioPickerConfiguration, ['picker' => $picker]);
+        }
+
+        return $picker;
+    }
+
     protected function configureStudioLibraryAction(Action $action): void
     {
         $this->hintAction($action);
@@ -318,7 +349,7 @@ trait InteractsWithStudioUploads
     public function mutateStateForValidation(mixed $state): mixed
     {
         if (is_array($state)) {
-            $state = StudioReferenceSelection::available($this->studioWorkspaceId(), $state);
+            $state = StudioReferenceSelection::available($this->studioWorkspaceScope(), $state);
             $this->rawState($state);
         }
 
@@ -344,7 +375,7 @@ trait InteractsWithStudioUploads
     {
         $values = $this->getRawState();
         if (is_array($values)) {
-            $this->rawState(StudioReferenceSelection::available($this->studioWorkspaceId(), $values));
+            $this->rawState(StudioReferenceSelection::available($this->studioWorkspaceScope(), $values));
         }
     }
 
@@ -383,8 +414,8 @@ trait InteractsWithStudioUploads
             }
 
             try {
-                $files = app(MediaReferences::class)->resolve(StudioPicker::principal(), $this->studioWorkspaceId(), $references);
-                StudioFolderScope::assert($this->studioWorkspaceId(), $files, $this->studioFolderId($this->studioBrowseScope));
+                $files = StudioWorkspaceScope::resolve($this->studioWorkspaceScope(), $references);
+                StudioWorkspaceScope::assertFolders($files, $this->studioWorkspaceId(), $this->studioSelectionFolders());
                 foreach ($files as $file) {
                     if (! $this->allowsMime($file['mimeType'])) {
                         $fail(__('media-studio::editor.unsupported_type'));
@@ -413,8 +444,9 @@ trait InteractsWithStudioUploads
         $principal = StudioPicker::principal();
         $access = app(WorkspaceAccess::class);
         $workspaceId = $this->studioWorkspaceId();
-        $scope = $this->studioFolderId($this->studioBrowseScope);
-        $folderId = $this->studioFolderId($this->studioFolder) ?? $scope;
+        $folders = $this->studioSelectionFolders()[$workspaceId] ?? [];
+        $scope = $folders['scope'] ?? null;
+        $folderId = $this->studioFolderId($this->studioFolder) ?? $folders['initial'] ?? $scope;
         $workspace = $access->resolve($principal, $workspaceId, write: true);
         $this->authorizeUpload($principal, $workspace);
         $parentId = app(Entries::class)->parentId($workspace->id, $folderId, write: true);
@@ -478,15 +510,15 @@ trait InteractsWithStudioUploads
         $workspace = $this->studioWorkspaceId();
         $scope = $this->studioFolderId($this->studioBrowseScope);
         $preset = $this->getStudioThumbnailPreset();
-        $key = hash('sha256', json_encode([$workspace, $scope, $values, $this->getAcceptedFileTypes(), $preset], JSON_THROW_ON_ERROR));
+        $key = hash('sha256', json_encode([$this->studioWorkspaceScope(), $this->studioSelectionFolders(), $values, $this->getAcceptedFileTypes(), $preset], JSON_THROW_ON_ERROR));
         if ($this->studioMetadataKey !== $key) {
             $references = array_values(array_filter(array_map(StudioReference::parse(...), $values)));
             $this->studioMetadata = [];
             try {
-                $files = $references === [] ? [] : app(MediaReferences::class)->resolve(
-                    StudioPicker::principal(), $workspace, $references, availableOnly: true, presentation: true, thumbnailPreset: $preset,
+                $files = $references === [] ? [] : StudioWorkspaceScope::resolve(
+                    $this->studioWorkspaceScope(), $references, availableOnly: true, presentation: true, thumbnailPreset: $preset,
                 );
-                StudioFolderScope::assert($workspace, $files, $scope);
+                StudioWorkspaceScope::assertFolders($files, $workspace, $this->studioSelectionFolders());
                 foreach ($files as $file) {
                     if (! $this->allowsMime($file['mimeType'])) {
                         continue;
@@ -528,6 +560,7 @@ trait InteractsWithStudioUploads
 
         return false;
     }
+
     private function pickerMimeTypes(): ?array
     {
         $native = StudioPicker::normalizeMimeTypes($this->getAcceptedFileTypes());
@@ -553,5 +586,4 @@ trait InteractsWithStudioUploads
 
         return array_values(array_unique($allowed));
     }
-
 }

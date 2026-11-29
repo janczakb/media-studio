@@ -27,6 +27,8 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
+use Livewire\Component;
+use Livewire\Livewire;
 use Livewire\LivewireServiceProvider;
 use Livewire\Mechanisms\HandleRequests\HandleRequests;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -37,6 +39,7 @@ use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Integrations\Filament\FilamentMemberProfileResolver;
 use UseFlex\MediaStudio\Integrations\Filament\FilamentTenantApiUrl;
 use UseFlex\MediaStudio\Integrations\Filament\FilamentTenantResolver;
+use UseFlex\MediaStudio\Integrations\Filament\StudioPanelPlugin;
 use UseFlex\MediaStudio\Integrations\Filament\TenantStudioPlugin;
 use UseFlex\MediaStudio\Tests\TestCase;
 
@@ -72,7 +75,7 @@ final class FilamentTenantTest extends TestCase
         $this->actingAs(TenantTestUser::findOrFail('member-uuid'), 'studio-panel');
         $this->actingAs(new GenericUser(['id' => 'member-uuid']), 'web');
         $panel = Panel::make()->id('studio-test')->default()->path('admin')->tenant(TenantTestCompany::class, slugAttribute: 'slug')
-            ->authGuard('studio-panel')->middleware(['web'])->authMiddleware([Authenticate::class])->plugin(TenantStudioPlugin::make());
+            ->authGuard('studio-panel')->middleware(['web'])->authMiddleware([Authenticate::class])->plugin(TenantStudioPlugin::make())->plugin(StudioPanelPlugin::make(slug: 'library'));
         app(PanelRegistry::class)->register($panel);
         Route::name('filament.studio-test.')->prefix('admin')->middleware($panel->getMiddleware())
             ->group(function () use ($panel): void {
@@ -82,9 +85,26 @@ final class FilamentTenantTest extends TestCase
                             $routes($panel);
                         }
                         Route::get('fixture', fn () => response()->json(['tenant' => Filament::getTenant()?->getKey()]));
+                        Route::get('snapshot', fn () => Livewire::mount(StudioTenantSnapshotFixture::class));
                     });
             });
         app('router')->getRoutes()->refreshNameLookups();
+    }
+
+    public function test_studio_page_links_only_to_the_current_tenant_and_requires_access(): void
+    {
+        $this->get('/admin/first/library')->assertOk()
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertSee('id="media-studio"', false)
+            ->assertViewHas('studioOptions', fn (array $options): bool => $options['baseUrl'] === url('/admin/first/media-studio/api/v1')
+                && $options['branding']['logoHref'] === url('/admin/first'));
+        [$item] = Filament::getCurrentPanel()->getNavigationItems();
+        self::assertStringEndsWith('/admin/first/library', $item->getUrl());
+        self::assertTrue($item->isActive());
+
+        DB::table('tenant_test_access')->where('tenant_id', 'Company-A')->delete();
+        $this->get('/admin/first/library')->assertNotFound();
+        $this->get('/admin/second/library')->assertOk();
     }
 
     public function test_member_profile_adapter_uses_filament_name_and_avatar(): void
@@ -139,21 +159,42 @@ final class FilamentTenantTest extends TestCase
 
     public function test_mixed_livewire_snapshot_origin_cannot_reuse_a_previous_tenant_context(): void
     {
-        $this->getJson('/admin/first/fixture')->assertOk();
+        $html = $this->get('/admin/first/snapshot')->assertOk()->getContent();
+        self::assertSame(1, preg_match('/wire:snapshot="([^"]+)"/', $html, $matches));
+        $snapshot = json_decode(html_entity_decode($matches[1], ENT_QUOTES), true, flags: JSON_THROW_ON_ERROR);
         $request = app('request');
-        $this->assertNotNull($request->attributes->get(FilamentTenantResolver::CONTEXT_ATTRIBUTE));
+        self::assertNotNull($request->attributes->get(FilamentTenantResolver::CONTEXT_ATTRIBUTE));
         $requests = \Mockery::mock(HandleRequests::class);
         $requests->shouldReceive('isLivewireRoute')->andReturnTrue();
         app()->instance(HandleRequests::class, $requests);
-        \Livewire\trigger('snapshot-verified', ['memo' => ['path' => 'admin/first/fixture', 'method' => 'GET']]);
+
+        \Livewire\trigger('snapshot-verified', $snapshot);
         $resolver = app(FilamentTenantResolver::class);
         $principal = new Principal('user', 'member-uuid');
-        $this->assertSame('Company-A', $resolver->current($principal)?->id);
+        self::assertSame('Company-A', $resolver->current($principal)?->id);
 
-        \Livewire\trigger('snapshot-verified', ['memo' => ['path' => 'public/form', 'method' => 'GET']]);
-        $this->assertNull($resolver->current($principal));
-        \Livewire\trigger('snapshot-verified', ['memo' => []]);
-        $this->assertNull($resolver->current($principal));
+        $foreign = $snapshot;
+        $foreign['memo']['path'] = 'public/form';
+        $incomplete = $snapshot;
+        unset($incomplete['memo']['path']);
+        foreach ([$foreign, $incomplete] as $invalid) {
+            try {
+                \Livewire\trigger('snapshot-verified', $invalid);
+                self::assertNull($resolver->current($principal));
+            } catch (HttpException $error) {
+                // New Livewire versions can reject the changed route context
+                // before Studio's listener receives the snapshot.
+                self::assertSame(404, $error->getStatusCode());
+            }
+        }
+    }
+}
+
+final class StudioTenantSnapshotFixture extends Component
+{
+    public function render(): string
+    {
+        return '<div>Tenant snapshot fixture</div>';
     }
 }
 

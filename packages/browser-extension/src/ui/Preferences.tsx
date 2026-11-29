@@ -98,9 +98,9 @@ export function Preferences({snapshot, onError, onConnect}: {
           </Button>)}
         </div>
         <SwitchRow label={t.ask} value={preferences.askDestination} onChange={value => void change('askDestination', value)}
-          description={pl ? 'Wybierz folder i dodaj tagi przed zapisaniem.' : 'Choose a folder and add tags before saving.'}/>
-        <SwitchRow label={pl ? 'Pobieraj przez przeglądarkę' : 'Download through the browser'}
-          description={pl ? 'Używa sesji przeglądarki do pobierania plików z bieżącej witryny.' : 'Use the browser session to download files from the current website.'}
+          description={t.prefChooseAFolderAndAdd}/>
+        <SwitchRow label={t.prefDownloadThroughTheBrowser}
+          description={t.prefUseTheBrowserSessionTo}
           value={preferences.browserSession} onChange={value => void change('browserSession', value)}/>
       </div>
     </Section>
@@ -118,9 +118,9 @@ export function Preferences({snapshot, onError, onConnect}: {
         </div>
         <SwitchRow label={t.retina} value={preferences.retina} onChange={value => void change('retina', value)}/>
         <div className="fc-preference-row fc-preference-inline">
-          <span>{pl ? 'Opóźnienie przewijania' : 'Scroll delay'}</span>
+          <span>{t.prefScrollDelay}</span>
           <label className="fc-delay">
-            <Input aria-label={pl ? 'Opóźnienie w sekundach' : 'Scroll delay in seconds'} inputMode="decimal" variant="secondary"
+            <Input aria-label={t.prefScrollDelayInSeconds} inputMode="decimal" variant="secondary"
               value={delay} onChange={event => setDelay(event.target.value)}
               onKeyDown={event => {if (event.key === 'Enter') event.currentTarget.blur();}}
               onBlur={() => {
@@ -129,7 +129,7 @@ export function Preferences({snapshot, onError, onConnect}: {
                 setDelay(String(next));
                 if (next * 1000 !== current.current.scrollDelay) void change('scrollDelay', Math.round(next * 1000));
               }}/>
-            <span>{pl ? 's' : 'sec'}</span>
+            <span>{t.prefSec}</span>
           </label>
         </div>
       </div>
@@ -156,10 +156,10 @@ export function Preferences({snapshot, onError, onConnect}: {
       </div>
     </Section>
 
-    <Section icon={CodeIcon} title={pl ? 'Własne atrybuty zapisu' : 'Custom collection attributes'}>
-      <p>{pl ? 'Określ źródło, nazwę i tagi obrazów za pomocą atrybutów HTML.' : 'Set image sources, titles and tags with HTML attributes.'}</p>
+    <Section icon={CodeIcon} title={t.prefCustomCollectionAttributes}>
+      <p>{t.prefSetImageSourcesTitlesAnd}</p>
       <details className="fc-preference-details">
-        <summary>{pl ? 'Pokaż obsługiwane atrybuty' : 'View supported attributes'}</summary>
+        <summary>{t.prefViewSupportedAttributes}</summary>
         <code>data-flex-src, data-flex-name, data-flex-url, data-flex-description, data-flex-tags, data-flex-width, data-flex-height</code>
       </details>
     </Section>
@@ -173,18 +173,18 @@ export function Preferences({snapshot, onError, onConnect}: {
       </div>
     </Section>
 
-    <Section icon={FolderDownloadIcon} title={pl ? 'Witryny i połączenia' : 'Websites and connections'}>
+    <Section icon={FolderDownloadIcon} title={t.prefWebsitesAndConnections}>
       <div className="fc-settings-box">
         <SwitchRow label={t.altClick} value={preferences.altRightClick} onChange={value => void change('altRightClick', value)}/>
         <SwitchRow label={t.high} value={preferences.highResolution} onChange={value => void change('highResolution', value)}/>
         <div className="fc-preference-row fc-preference-form">
-          <Button variant="secondary" size="sm" onPress={() => void enable(false)}>{pl ? 'Zezwól na tej witrynie' : 'Allow on this website'}</Button>
-          <Button variant="secondary" size="sm" onPress={() => void enable(true)}>{pl ? 'Zezwól na wszystkich witrynach' : 'Allow on all websites'}</Button>
+          <Button variant="secondary" size="sm" onPress={() => void enable(false)}>{t.prefAllowOnThisWebsite}</Button>
+          <Button variant="secondary" size="sm" onPress={() => void enable(true)}>{t.prefAllowOnAllWebsites}</Button>
           <Button variant="secondary" size="sm" onPress={onConnect}>{t.connect}</Button>
         </div>
       </div>
       <details className="fc-preference-details">
-        <summary>{pl ? 'Opcje zaawansowane' : 'Advanced options'}</summary>
+        <summary>{t.prefAdvancedOptions}</summary>
         <form className="fc-preference-form" onSubmit={event => {
           event.preventDefault();
           const values = new FormData(event.currentTarget);
@@ -195,7 +195,7 @@ export function Preferences({snapshot, onError, onConnect}: {
         }}>
           <label>{t.downloadLimit}<Input name="bytes" type="number" min={1} max={128} variant="secondary" defaultValue={String(preferences.maxDownloadBytes / 1048576)}/></label>
           <label>{t.concurrency}<Input name="concurrency" type="number" min={1} max={3} variant="secondary" defaultValue={String(preferences.concurrency)}/></label>
-          <label>{pl ? 'Wyłączone adresy stron' : 'Excluded page URLs'}<Input name="urls" variant="secondary" defaultValue={preferences.excludedUrls.join(' ')}/></label>
+          <label>{t.prefExcludedPageUrls}<Input name="urls" variant="secondary" defaultValue={preferences.excludedUrls.join(' ')}/></label>
           <label>{t.exclude}<Input name="hosts" variant="secondary" defaultValue={preferences.excludedHosts.join(', ')}/></label>
           <Button size="sm" variant="secondary" type="submit">{t.save}</Button>
         </form>

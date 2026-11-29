@@ -8,7 +8,7 @@ import type {StudioNavigationItem} from './layout-config';
 
 export type NavigationSection = 'library' | 'workspaces';
 
-export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNavigate, view, onView, onSettings, canShare, canNotify, canMembers, canAi, canIntegrations, canSettings = true, logoUrl, logoLabel, labels, portal}: {
+export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNavigate, view, onView, onSettings, canShare, canNotify, canMembers, canAi, canIntegrations, canSettings = true, logoUrl, logoLabel, logoHref, labels, portal}: {
   unreadCount?:number;
   items?: StudioNavigationItem[] | undefined;
   section: NavigationSection;
@@ -24,6 +24,7 @@ export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNa
   canNotify: boolean;
   logoUrl: string;
   logoLabel: string;
+  logoHref?: string | undefined;
   labels: {integrations: string; ai: string; primaryNavigation: string; library: string; workspaces: string; shares: string; notifications: string; members: string; settings: string};
   portal: HTMLDivElement;
 }) {
@@ -33,11 +34,14 @@ export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNa
     <Tooltip.Content placement="right" offset={10} UNSTABLE_portalContainer={portal}>{label}</Tooltip.Content>
   </Tooltip>;
 
+  const href = logoHref && /^(?:https?:\/\/|\/(?![\/\\]))/i.test(logoHref) ? logoHref : undefined;
+  const logo = <img src={logoUrl} alt="" className="fms-rail-logo"/>;
+
   return <nav className="fms-rail" aria-label={labels.primaryNavigation}>
     <div className="fms-rail-brand">{tip(logoLabel,
-      <Button isIconOnly variant="ghost" className="fms-rail-control" aria-label={logoLabel} onPress={() => onNavigate('library')}>
-        <img src={logoUrl} alt="" className="fms-rail-logo"/>
-      </Button>,
+      href
+        ? <a href={href} className="fms-rail-control" aria-label={logoLabel}>{logo}</a>
+        : <Button isIconOnly variant="ghost" className="fms-rail-control" aria-label={logoLabel} onPress={() => onNavigate('library')}>{logo}</Button>,
     )}</div>
     <ul className="fms-rail-list">
       {([
@@ -54,7 +58,7 @@ export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNa
             <HugeiconsIcon icon={item.icon} size={24} strokeWidth={1.5}/>
           </Button>)}
         </li>)}
-      <li><AssistantToggle rail locale={locale}/></li>
+      <li><AssistantToggle rail/></li>
     </ul>
     <div className="fms-rail-bottom">{canNotify&&(!items||items.includes('notifications'))&&tip(labels.notifications,<Button isIconOnly variant="ghost" className="fms-rail-control" aria-label={labels.notifications} aria-current={view==='notifications'?'page':'false'} onPress={()=>onView('notifications')}><HugeiconsIcon icon={Notification01Icon} size={24} strokeWidth={1.5}/>{unreadCount>0&&<span className="fms-notification-badge" aria-hidden="true">{unreadCount>9?'9+':unreadCount}</span>}</Button>)}{canSettings&&tip(labels.settings,<Button isIconOnly variant="ghost" className="fms-rail-control" aria-label={labels.settings} onPress={onSettings}>
       <HugeiconsIcon icon={Settings02Icon} size={24} strokeWidth={1.5}/>

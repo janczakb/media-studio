@@ -66,7 +66,7 @@ export interface EntryDetails extends Entry {
   tags?: EntryTag[];
   canEditTags?: boolean;
   imageInsights?: {
-    analysis?: {description: string; tags: string[]; sample: boolean};
+    analysis?: {description: string; tags: string[]; sample: boolean; reviewableLabels?: {id: string; name: string; revision: number}[]};
     ocr?: {text: string; partial: boolean};
   };
   renditions?: {name: string; mimeType: string; bytes: number; width: number | null; height: number | null}[];
@@ -185,6 +185,8 @@ export interface StudioTransport {
   revokeInvitation?(workspace:string, id:string, signal:AbortSignal):Promise<unknown>;
   members?(workspace:string, cursor:string|null, signal:AbortSignal, search?:string):Promise<MemberPage>;
   removeMember?(workspace:string, member:string, signal:AbortSignal):Promise<{removed:boolean}>;
+  replaceFile?(workspace: string, entry: string, revision: number, file: File, key: string, signal: AbortSignal): Promise<Entry>;
+  duplicateFile?(workspace: string, entry: string, revision: number, name: string, key: string, signal: AbortSignal): Promise<Entry>;
   optimize?(workspace: string, entry: string, revision: number, signal: AbortSignal, options?: {replace: boolean; retention: 'keep' | 'prune'}): Promise<Entry>;
   settings?(workspace: string, signal: AbortSignal): Promise<WorkspaceSettings>;
   updateSettings?(workspace: string, value: WorkspaceSettingsUpdate, signal: AbortSignal): Promise<WorkspaceSettings>;
@@ -242,7 +244,13 @@ export interface StudioOptions {
   /** Exact allowed MIME types in picker mode. Folders remain navigable. */
   pickerMimeTypes?: readonly string[] | null;
   pickerInitialFolder?: string | null;
+  /** Server-validated remembered destination; must belong to the configured workspace scope. */
+  pickerInitialLocation?: {workspaceId: string; folderId: string | null};
+  /** Called once per resolved navigation change, including the initial destination. */
+  onPickerLocationChange?: (location: {workspaceId: string; folderId: string | null}) => void;
   pickerScopedFolder?: string | null;
+  /** Workspace-specific navigation roots; selecting a workspace resets its folder context. */
+  pickerWorkspaceFolders?: Record<string, {initial?: string | null; scope?: string | null}>;
   syncUrl?: boolean;
   browse?: BrowseExtensions;
   upload?: {enabled?: boolean; allowFolders?: boolean; showPanel?: boolean; panelInitiallyExpanded?: boolean; concurrency?: number; maxFiles?: number; maxRetainedCompleted?: number; progressIntervalMs?: number; chunkThresholdBytes?: number};
@@ -259,7 +267,7 @@ export interface StudioOptions {
   imagePreview?:import('./image-preview/contracts').ImagePreviewSettings;
   videoPreviewSkin?: 'default' | 'neutral';
   primaryColor?:string;
-  branding?: {logoUrl?: string; logoLabel?: string};
+  branding?: {logoUrl?: string; logoLabel?: string; logoHref?: string};
   pickerSelectionLimit?: number;
   pickerMultipleSelection?: boolean;
   pickerInitialSelection?: readonly MediaReference[];

@@ -22,7 +22,7 @@ Examples and operational requirements: [read the guide](/ai-image-labels).
 | `intelligence.max_pending_per_workspace` | `100` | Maximum outstanding jobs admitted for one workspace. |
 | `intelligence.queue` | `"media-intelligence"` | Queue name consumed by the worker for this subsystem. |
 | `intelligence.connection` | `null` | Laravel queue connection; null inherits the application default. |
-| `intelligence.cache_store` | `null` | Laravel cache store used by this subsystem; null uses the configured application default. |
+| `intelligence.cache_store` | `null` | Laravel cache store used by this subsystem; null inherits `media-studio.cache.store`, then Laravel’s application default. |
 | `intelligence.max_source_bytes` | `10485760` | Maximum accepted source size in bytes for this processor. |
 | `intelligence.max_source_pixels` | `16000000` | Maximum decoded source pixel count (width × height). |
 | `intelligence.input.type` | `"auto"` | AI input selection strategy; auto selects according to the upload/input policy. |
@@ -30,10 +30,10 @@ Examples and operational requirements: [read the guide](/ai-image-labels).
 | `intelligence.input.missing` | `"temporary"` | Behavior when the selected AI input rendition is missing; temporary allows a bounded temporary input. |
 | `intelligence.max_labels` | `24` | Maximum number of labels accepted from one analysis. |
 | `intelligence.analysis_preset` | `"ai-analysis-v1"` | Named image-analysis rendition; keep consistent with input policy and configured presets. |
-| `intelligence.video.max_frames` | `4` | Maximum sampled frames sent for video analysis. |
-| `intelligence.video.max_seconds` | `480` | Video analysis processing time budget in seconds. |
+| `intelligence.video.max_frames` | `4` | Maximum sampled frames sent for video analysis (1–12). |
+| `intelligence.video.max_seconds` | `480` | Total analysis time budget (60–480 seconds). |
 | `intelligence.video.max_source_bytes` | `134217728` | Maximum accepted source size in bytes for this processor. |
-| `intelligence.video.max_duration_seconds` | `600` | Maximum video duration eligible for analysis, in seconds. |
+| `intelligence.video.max_duration_seconds` | `600` | Maximum eligible source video duration (1–3,600 seconds). |
 | `intelligence.video.ffmpeg` | `null` | Path to the FFmpeg executable; configure FLEX_MEDIA_STUDIO_FFMPEG. |
 | `intelligence.video.ffprobe` | `null` | Path to FFprobe for inspecting video inputs; configure FLEX_MEDIA_STUDIO_FFPROBE. |
 | `intelligence.providers.moondream.key` | `null` | Moondream credential from FLEX_MEDIA_STUDIO_MOONDREAM_KEY. |
@@ -43,17 +43,17 @@ Examples and operational requirements: [read the guide](/ai-image-labels).
 
 ## Search
 
-Examples and operational requirements: [read the guide](/search).
+See [Meilisearch setup](/search), [semantic and hybrid search](/semantic-search), and [content extraction](/search-content-indexing).
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `search.enabled` | `false` | Enables optional search indexing; ordinary indexed database browsing remains independent. |
-| `search.cache_store` | `null` | Laravel cache store used by this subsystem; null uses the configured application default. |
+| `search.cache_store` | `null` | Laravel cache store used by this subsystem; null inherits `media-studio.cache.store`, then Laravel’s application default. |
 | `search.meilisearch.host` | `null` | Meilisearch endpoint; FLEX_MEDIA_STUDIO_MEILISEARCH_HOST. |
 | `search.meilisearch.key` | `null` | Server-side Meilisearch credential; FLEX_MEDIA_STUDIO_MEILISEARCH_KEY. Never expose an admin key to the browser. |
 | `search.meilisearch.index` | `"flex_media_studio"` | Meilisearch index name for Studio documents. |
 | `search.semantic.enabled` | `false` | Enables this subsystem; additional provider, permission and deployment requirements still apply. |
-| `search.semantic.revision` | `"1"` | Semantic indexing recipe revision; change deliberately when rebuilding embeddings. |
+| `search.semantic.revision` | `"1"` | Version marker included in search cursors. Change it when rolling out a new embedding recipe; apply engine settings separately to regenerate embeddings. |
 | `search.semantic.embedder` | `null` | Meilisearch embedder configuration array (openAi, huggingFace or rest); not a PHP callback/class. |
 | `search.content.enabled` | `false` | Enables this subsystem; additional provider, permission and deployment requirements still apply. |
 | `search.content.automatic` | `false` | Admits work automatically after supported uploads; enabling the subsystem alone does not enable automatic analysis. |

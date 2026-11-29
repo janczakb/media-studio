@@ -27,14 +27,15 @@ use UseFlex\MediaStudio\Uploads\UploadAttempts;
 
 final class UploadAsset
 {
-    public function execute(object $workspace, Principal $principal, ?int $parentId, UploadedFile $file, string $key, ?callable $beforePublish = null, ?callable $afterPublish = null, ?Model $owner = null, ?callable $workspaceResolver = null, ?Principal $activityActor = null, ?ImportedRenditions $imported = null, bool $generateRenditions = true): object
+    public function execute(object $workspace, Principal $principal, ?int $parentId, UploadedFile $file, string $key, ?callable $beforePublish = null, ?callable $afterPublish = null, ?Model $owner = null, ?callable $workspaceResolver = null, ?Principal $activityActor = null, ?ImportedRenditions $imported = null, bool $generateRenditions = true, ?FileReplacement $replacement = null, ?CopiedOriginal $copySource = null): object
     {
-        $name = trim($file->getClientOriginalName());
+        $name = $replacement?->name ?? trim($file->getClientOriginalName());
         $this->validateName($name);
         $mime = $file->getMimeType() ?? 'application/octet-stream';
         AcceptedFiles::assertAllowed($workspace, $name, $mime);
         $sha = hash_file('sha256', $file->getPathname());
-        $fingerprint = hash('sha256', json_encode([$principal->type, $principal->id, $parentId, $name, $sha, $mime, ...($owner === null ? [] : [$owner::class, $owner->getKey()]), ...($imported === null ? [] : [$imported->fingerprint()]), ...($generateRenditions ? [] : ['skip-renditions'])], JSON_THROW_ON_ERROR));
+        abort_unless(is_string($sha) && ($copySource === null || hash_equals($copySource->sha256, $sha)), 409, 'The source changed during copying.');
+        $fingerprint = hash('sha256', json_encode([$principal->type, $principal->id, $parentId, $name, $sha, $mime, ...($owner === null ? [] : [$owner::class, $owner->getKey()]), ...($imported === null ? [] : [$imported->fingerprint()]), ...($generateRenditions ? [] : ['skip-renditions']), ...($replacement === null ? [] : ['replacement', $replacement->entryId, $replacement->revision]), ...($copySource === null ? [] : ['copy', $copySource->versionId])], JSON_THROW_ON_ERROR));
         $keyHash = hash('sha256', $key);
         $root = trim((string) $workspace->storage_root, '/');
         abort_unless(preg_match('~\A[a-zA-Z0-9][a-zA-Z0-9/_-]*\z~', $root), 500, 'Invalid managed storage root.');
@@ -70,7 +71,7 @@ final class UploadAsset
                         $afterPublish($entry);
                     }
                 },
-                $owner, $workspaceResolver, $activityActor, generateRenditions: $generateRenditions && $imported === null,
+                $owner, $workspaceResolver, $activityActor, generateRenditions: $generateRenditions && $imported === null, replacement: $replacement,
             );
         } catch (Throwable $error) {
             try {
@@ -112,6 +113,7 @@ final class UploadAsset
         ?callable $workspaceResolver = null,
         ?Principal $activityActor = null,
         bool $generateRenditions = true,
+        ?FileReplacement $replacement = null,
     ): object {
         $this->validateName($name);
         $prefix = trim((string) $workspace->storage_root, '/').'/'.$workspace->public_id.'/originals/';
@@ -119,7 +121,7 @@ final class UploadAsset
         abort_unless($size > 0 && preg_match('/\A[a-f0-9]{64}\z/', $sha256), 422, 'Invalid verified file.');
 
         try {
-            return DB::transaction(function () use ($workspace, $principal, $parentId, $name, $mime, $size, $sha256, $versionId, $objectKey, $beforePublish, $afterPublish, $owner, $workspaceResolver, $activityActor, $generateRenditions): object {
+            return DB::transaction(function () use ($workspace, $principal, $parentId, $name, $mime, $size, $sha256, $versionId, $objectKey, $beforePublish, $afterPublish, $owner, $workspaceResolver, $activityActor, $generateRenditions, $replacement): object {
                 $current = $workspaceResolver !== null ? $workspaceResolver(true) : app(WorkspaceAccess::class)->resolve($principal, $workspace->public_id, write: true, lock: true);
                 AcceptedFiles::assertAllowed($current, $name, $mime);
                 abort_unless($current->disk === $workspace->disk && $current->storage_root === $workspace->storage_root, 409, 'The workspace storage changed during the upload.');
@@ -131,7 +133,8 @@ final class UploadAsset
                 if ($beforePublish !== null) {
                     $beforePublish();
                 }
-                $entryId = DB::table('fms_entries')->insertGetId([
+                $currentVersion = $replacement?->resolve($current);
+                $entryId = $currentVersion?->entry_id ?? DB::table('fms_entries')->insertGetId([
                     'public_id' => (string) Str::ulid(), 'workspace_id' => $workspace->id,
                     'parent_id' => $parentId, 'parent_scope' => $parentId ?? 0,
                     'kind' => 'file', 'sort_group' => 1, 'name' => $name,
@@ -144,8 +147,28 @@ final class UploadAsset
                 DB::table('fms_asset_versions')->insert([
                     'id' => $versionId, 'entry_id' => $entryId, 'disk' => $workspace->disk,
                     'object_key' => $objectKey, 'sha256' => $sha256, 'size_bytes' => $size,
-                    'mime_type' => $mime, 'rendition_model' => $owner === null ? null : $owner::class, 'created_at' => now(),
+                    'mime_type' => $mime, 'rendition_model' => $owner === null ? ($currentVersion->rendition_model ?? null) : $owner::class, 'created_at' => now(),
                 ]);
+                if ($replacement !== null) {
+                    DB::table('fms_entries')->where('id', $entryId)->update([
+                        'current_version_id' => $versionId,
+                        'mime_type' => $mime,
+                        'media_type' => explode('/', $mime)[0],
+                        'size_bytes' => $size,
+                        'width' => null,
+                        'height' => null,
+                        'thumbnail_state' => 'none',
+                        'thumbnail_version_id' => null,
+                        'thumbnail_disk' => null,
+                        'thumbnail_key' => null,
+                        'preview_state' => 'none',
+                        'preview_version_id' => null,
+                        'preview_disk' => null,
+                        'preview_key' => null,
+                        'revision' => $replacement->revision + 1,
+                        'updated_at' => now(),
+                    ]);
+                }
                 $entry = DB::table('fms_entries')->where('id', $entryId)->first();
                 if ($afterPublish !== null) {
                     $afterPublish($entry);
@@ -157,7 +180,7 @@ final class UploadAsset
                 }
                 app(ActivityLog::class)->record($current, $activityActor ?? $principal, $entry, $activityActor === null ? 'uploaded' : 'guest_uploaded', $versionId, $activityActor === null ? null : $principal);
 
-                app(NavigationChanges::class)->entries((int) $workspace->id, 'created', [$entry]);
+                app(NavigationChanges::class)->entries((int) $workspace->id, $replacement === null ? 'created' : 'updated', [$entry]);
 
                 return DB::table('fms_entries')->where('id', $entryId)->first();
             }, 3);

@@ -73,7 +73,7 @@ final class AudioWaveforms
             return false;
         }
 
-        return Cache::lock('fms-audio-waveform:'.$versionId, 150)->get(function () use ($workspaceId, $versionId, $principal, $tenant, $binary): bool {
+        return Cache::store(config('media-studio.cache.store'))->lock((string) config('media-studio.cache.prefix', 'fms').':audio-waveform:'.$versionId, 150)->get(function () use ($workspaceId, $versionId, $principal, $tenant, $binary): bool {
             $workspace = app(WorkspaceAccess::class)->resolveForWorker($principal, $workspaceId, $tenant, write: true, operation: 'files.process');
             $entry = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('current_version_id', $versionId)->whereNull('trashed_at')->first();
             if (! $entry || ! $this->eligible($entry)) {

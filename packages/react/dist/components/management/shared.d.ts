@@ -29,11 +29,12 @@ export declare function ManagementSelect({ label, value, options, onChange, port
     onChange: (value: string) => void;
     portal: HTMLElement;
 }): import("react/jsx-runtime").JSX.Element;
-export declare function PageFrame({ title, hint, actions, children }: {
+export declare function PageFrame({ title, hint, actions, children, className }: {
     title: string;
     hint: string;
     actions?: ReactNode;
     children: ReactNode;
+    className?: string;
 }): import("react/jsx-runtime").JSX.Element;
 export declare function ListState({ pending, error, empty, available, retry, t, kind }: {
     kind?: TableEmptyKind;
@@ -53,13 +54,14 @@ export declare function CursorFooter({ previous, next, busy, onPage, refresh, t,
     t: ManagementMessages;
     pageNumber?: number;
 }): import("react/jsx-runtime").JSX.Element;
-export declare function VirtualRows<T>({ items, getKey, render, identity, onVisible, rowHeight }: {
+export declare function VirtualRows<T>({ items, getKey, render, identity, onVisible, rowHeight, measureRows }: {
     items: T[];
     getKey: (item: T) => string;
     render: (item: T) => ReactNode;
     identity: string;
     onVisible?: (items: T[]) => void;
     rowHeight?: number;
+    measureRows?: boolean;
 }): import("react/jsx-runtime").JSX.Element;
 export declare function ConfirmDialog({ portal, title, hint, confirm, busy, error, onConfirm, onClose, t, danger }: {
     portal: HTMLElement;

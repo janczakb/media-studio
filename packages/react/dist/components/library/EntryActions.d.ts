@@ -8,6 +8,8 @@ export type EntryActionHandlers = {
     trash?: (entry: Entry) => void;
     download?: (entry: Entry) => void;
     copy?: (entry: Entry) => void;
+    replaceFile?: (entry: Entry) => void;
+    duplicateFile?: (entry: Entry) => void;
     optimize?: (entry: Entry) => void;
 };
 export declare function EntryActions({ entry, portal, t, handlers, open, toggle, pending, className }: {

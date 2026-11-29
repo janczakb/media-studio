@@ -9,16 +9,37 @@ use Filament\Actions\Action;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
 use Filament\Support\Icons\Heroicon;
-use Illuminate\Support\Facades\Validator;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Integrations\Filament\StudioPicker;
-use UseFlex\MediaStudio\Library\MediaReferences;
 
 final class SelectFileAction extends Action
 {
     use InteractsWithStudio;
 
     private ?Closure $selection = null;
+
+    private ?Closure $pickerConfiguration = null;
+
+    private string $moduleUrl;
+
+    private ?string $stylesheetUrl = null;
+
+    public function configureStudioPickerUsing(?Closure $callback): static
+    {
+        $this->pickerConfiguration = $callback;
+
+        return $this;
+    }
+
+    private function makePicker(): StudioPicker
+    {
+        $picker = StudioPicker::make('reference')->hiddenLabel()->studio($this->workspaceId(), $this->moduleUrl, $this->stylesheetUrl)->required();
+        if ($this->pickerConfiguration !== null) {
+            $this->evaluate($this->pickerConfiguration, ['picker' => $picker]);
+        }
+
+        return $picker;
+    }
 
     public static function getDefaultName(): string
     {
@@ -27,9 +48,10 @@ final class SelectFileAction extends Action
 
     public function assets(string $moduleUrl, ?string $stylesheetUrl = null): static
     {
-        return $this->schema(fn (): array => [
-            StudioPicker::make('reference')->hiddenLabel()->studio($this->workspaceId(), $moduleUrl, $stylesheetUrl)->required(),
-        ]);
+        $this->moduleUrl = $moduleUrl;
+        $this->stylesheetUrl = $stylesheetUrl;
+
+        return $this->schema(fn (): array => [$this->makePicker()]);
     }
 
     /** @param Closure(array{assetId:string,versionId:string,name:string,mimeType:string,url:string,rendition?:string}):void $callback */
@@ -53,14 +75,8 @@ final class SelectFileAction extends Action
                 $schema?->fill();
             })
             ->action(function (array $data): void {
-                $principal = $this->studioPrincipal();
-                $reference = Validator::make($data, [
-                    'reference' => ['required', 'array:assetId,versionId,rendition'],
-                    'reference.assetId' => ['required', 'ulid'],
-                    'reference.versionId' => ['required', 'ulid'],
-                    'reference.rendition' => ['nullable', 'string', 'regex:/\A[a-zA-Z][a-zA-Z0-9_-]{0,63}\z/'],
-                ])->validate()['reference'];
-                $file = app(MediaReferences::class)->resolve($principal, $this->workspaceId(), [$reference])[0];
+                $this->studioPrincipal();
+                $file = $this->makePicker()->resolveSelectedReference($data);
                 if ($this->selection === null) {
                     $this->getLivewire()->dispatch('media-studio-file-selected', reference: $file);
                 } else {

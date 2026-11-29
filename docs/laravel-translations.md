@@ -4,8 +4,9 @@ description: "Override package translations in your application and keep PHP lab
 ---
 
 Studio registers the Laravel translation namespace `media-studio`. It ships
-`editor.php`, `actions.php`, `permissions.php` and `push.php` catalogs in English
-and Polish. Filament field/action labels resolve through these files; translating
+`editor.php`, `actions.php`, `permissions.php`, `push.php` and `pages.php` catalogs
+in English and Polish. `pages.php` covers standalone page titles, invitations
+and public collection views. Filament field/action labels resolve through these files; translating
 them does not translate the embedded React library.
 
 ## Override a package label

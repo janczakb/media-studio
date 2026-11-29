@@ -59,3 +59,11 @@ StudioPicker::make('reference')
         'documentPreview' => ['print' => false],
     ]);
 ```
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

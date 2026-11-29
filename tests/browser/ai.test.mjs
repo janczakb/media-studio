@@ -19,8 +19,7 @@ before(async()=>{
     const disabled=new URLSearchParams(location.search).has('disabled');
     const analysis=new URLSearchParams(location.search).has('analysis');
     const transport={async aiInfo(){if(denied)throw Error('Access denied.');return {search:{enabled:analysis},mcp:{installed:true,enabled:!disabled,canUse:!disabled,endpoint:disabled?null:'https://media.example.test/media-studio/mcp',authentication:'bearer',tools:['studio_list_workspaces','studio_list_files','studio_get_file']},features:{imageTags:{implemented:true,enabled:analysis},documentText:{implemented:true,enabled:true},imageOcr:{implemented:false,enabled:false},videoAnalysis:{implemented:false,enabled:false},semanticSearch:{implemented:true,enabled:analysis}}};},async workspaces(){window.calls.workspaces++;return {items:denied?[]:[{id:'main',name:'Main library',role:'owner',permissions:{'members.view':true,'shares.view':true,'notifications.view':true}}],canCreate:false};},management:{async shares(){return {items:[],hasMore:false};},async notifications(){return {items:[],hasMore:false};}},async browse(){window.calls.browse++;return {items:[],hasMore:false};}};
-    const reviews=new Map();
-    transport.aiLabels={async list(workspace,state,cursor){window.labelLoads=(window.labelLoads??0)+1;const all=Array.from({length:125},(_,i)=>({id:String(i+1),name:'Label '+(i+1),fileName:'Photo '+(i+1),entryId:'entry-'+i,provider:'google_vision',score:.9,state:reviews.get(String(i+1))??'pending',revision:1})).filter(item=>state==='all'||item.state===state);const start=Number(cursor??0);return {items:all.slice(start,start+60),hasMore:start+60<all.length,nextCursor:start+60<all.length?String(start+60):null,canReview:true};},async review(workspace,id,state,revision){window.lastReview={workspace,id,state,revision};reviews.set(id,state);return {id,state,revision:revision+1};}};
+    transport.aiLabels={async list(){window.labelLoads=(window.labelLoads??0)+1;return {items:[],hasMore:false,canReview:true};}};
     transport.searchIndex=async(workspace,q,mode,cursor)=>{window.lastSearch={workspace,q,mode,cursor};return {items:[{id:'found',name:'Matching file',mediaType:'image',versionId:'version'}],hasMore:false,nextCursor:null,rankingMayChange:true};};
     const params=new URLSearchParams(location.search);
     const layout=params.has('customPanel')?{views:{ai:{panel:{id:'ai-controls',label:'AI controls',render:()=> 'Custom AI controls'},panelWidth:280,header:false}}}:params.has('limitedRail')?{navigation:{items:['library','ai']},views:{files:{panel:false}}}:undefined;
@@ -143,23 +142,12 @@ test('layout API renders a dedicated view panel and controls rail and header ind
 });
 
 
-test('AI label review pages through a virtualized window and search uses the selected semantic mode',async()=>{
+test('legacy AI labels links open Connect AI without requesting the old list',async()=>{
   const page=await browser.newPage({viewport:{width:1200,height:850}});
   try{
-    await page.goto(origin+'/?fmsView=ai&analysis');
-    await page.getByRole('tab',{name:'AI labels',exact:true}).click();
-    await expect(page.locator('.fms-ai-label-row').filter({hasText:'Label 1'}).first()).toBeVisible();
-    await page.locator('.fms-ai-label-row').first().getByRole('button',{name:'Accept',exact:true}).click();
-    assert.deepEqual(await page.evaluate(()=>window.lastReview),{workspace:'main',id:'1',state:'accepted',revision:1});
-    await page.locator('.fms-ai-label-scroll').evaluate(node=>{node.scrollTop=node.scrollHeight;});
-    await expect.poll(()=>page.evaluate(()=>window.labelLoads)).toBeGreaterThan(1);
-    assert.ok(await page.locator('.fms-ai-label-row').count()<25);
-    await page.getByRole('tab',{name:'Search content',exact:true}).click();
-    await page.getByRole('textbox',{name:'Search query',exact:true}).fill('biały kot');
-    await page.getByRole('button',{name:/Search mode/}).click();
-    await page.getByRole('option',{name:'Meaning',exact:true}).click();
-    await page.getByRole('button',{name:'Search',exact:true}).click();
-    await expect(page.getByRole('button',{name:'Matching file',exact:true})).toBeVisible();
-    assert.deepEqual(await page.evaluate(()=>window.lastSearch),{workspace:'main',q:'biały kot',mode:'semantic',cursor:null});
+    await page.goto(origin+'/?fmsView=ai&analysis&fmsAiTab=labels');
+    await expect(page.getByRole('heading',{name:'Connect with MCP'})).toBeVisible();
+    await expect(page.getByRole('tab',{name:'AI labels',exact:true})).toHaveCount(0);
+    assert.equal(await page.evaluate(()=>window.labelLoads??0),0);
   }finally{await page.close();}
 });

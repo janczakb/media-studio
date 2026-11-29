@@ -78,7 +78,7 @@ final class GuestUploadController
 
         if (! $request->expectsJson()) {
             return redirect($shares->url($token).'?parent='.rawurlencode($folder->public_id))
-                ->with('media-studio-share-success', 'Your file has been uploaded.');
+                ->with('media-studio-share-success', __('media-studio::pages.file_uploaded'));
         }
 
         return response()->json(['id' => $entry->public_id, 'name' => $entry->name], 201);

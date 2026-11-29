@@ -7,8 +7,9 @@ import { Icon, type Messages } from '../../ui';
 const ROW_HEIGHT = 40;
 const ITEM_HEIGHT = 36;
 const PREFETCH_ROWS = 10;
-export function SidebarFolderTree({ client, path, collapsed, active, selected, preferenceKey, t, onRoot, onFolder, refreshOnFocus = true }: {
+export function SidebarFolderTree({ client, path, collapsed, active, selected, preferenceKey, t, onRoot, onFolder, refreshOnFocus = true, canMove = true }: {
     client: FolderTreeClient;
+    canMove?: boolean;
     refreshOnFocus?: boolean;
     path: readonly FolderSummary[];
     collapsed?: boolean;
@@ -21,7 +22,7 @@ export function SidebarFolderTree({ client, path, collapsed, active, selected, p
 }) {
     const scroll = useRef<HTMLDivElement>(null);
     const container = useRef<HTMLDivElement>(null);
-    const storageKey = preferenceKey + '.folders.' + client.workspace;
+    const storageKey = preferenceKey + '.folders.' + client.workspace + (client.scopeRoot ? '.'+client.scopeRoot : '');
     const [initialLayout] = useState(() => {
         try {
             const height = Number(localStorage.getItem(storageKey + '.height'));
@@ -224,16 +225,16 @@ export function SidebarFolderTree({ client, path, collapsed, active, selected, p
     const rootId = snapshot.root?.id ?? null;
     const open = snapshot.expanded.has(rootId);
     return <div ref={container} className="fms-sidebar-folders" style={initializing?{blockSize:initialLayout.height}:undefined} data-cached-layout={initialLayout.cached||undefined} data-initializing={initializing||undefined} aria-busy={initializing}><div className="fms-folder-tree-content" inert={initializing}>
-    <div className="fms-folder-root">
+    {!client.scopeRoot&&<div className="fms-folder-root">
       <Button variant="ghost" className={`fms-nav${active && selected === null ? ' is-active' : ''}`} aria-label={t.files} aria-current={active && selected === null ? 'page' : 'false'} onPress={onRoot}><Icon icon={Folder01Icon}/><span>{t.files}</span></Button>
       {!snapshot.root&&<Button variant="ghost" isIconOnly className="fms-folder-disclosure" aria-label={`${t.folder}: ${t.files}`} aria-expanded={open} onPress={() => toggleBranch(rootId)}><Icon icon={ArrowRight01Icon} size={20}/></Button>}
-    </div>
-    {snapshot.root && <div className="fms-folder-context-root"><Button variant="ghost" className="fms-nav" onPress={() => {const parent = client.parentOf(snapshot.root!); if (parent) onFolder(parent); else onRoot();}}><span className="fms-folder-parent-icon"><Icon icon={ArrowRight01Icon}/></span><span title={client.parentOf(snapshot.root)?.name}>{client.parentOf(snapshot.root)?.name ?? t.files}</span></Button><div className="fms-folder-root fms-folder-context-current"><Button variant="ghost" className={`fms-nav${active&&selected===snapshot.root.id?' is-active':''}`} aria-current={active&&selected===snapshot.root.id?'page':'false'} onPress={()=>onFolder(snapshot.root!)}><Icon icon={Folder01Icon}/><span title={snapshot.root.name}>{snapshot.root.name}</span></Button>{snapshot.rows.length>0&&<Button variant="ghost" isIconOnly className="fms-folder-disclosure" aria-label={`${t.folder}: ${snapshot.root.name}`} aria-expanded={open} onPress={()=>toggleBranch(rootId)}><Icon icon={ArrowRight01Icon} size={20}/></Button>}</div></div>}
+    </div>}
+    {snapshot.root && <div className="fms-folder-context-root">{snapshot.root.id!==client.scopeRoot&&<Button variant="ghost" className="fms-nav" onPress={() => {const parent = client.parentOf(snapshot.root!); if (parent) onFolder(parent); else onRoot();}}><span className="fms-folder-parent-icon"><Icon icon={ArrowRight01Icon}/></span><span title={client.parentOf(snapshot.root)?.name}>{client.parentOf(snapshot.root)?.name ?? t.files}</span></Button>}<div className="fms-folder-root fms-folder-context-current"><Button variant="ghost" className={`fms-nav${active&&selected===snapshot.root.id?' is-active':''}`} aria-current={active&&selected===snapshot.root.id?'page':'false'} onPress={()=>onFolder(snapshot.root!)}><Icon icon={Folder01Icon}/><span title={snapshot.root.name}>{snapshot.root.name}</span></Button>{snapshot.rows.length>0&&<Button variant="ghost" isIconOnly className="fms-folder-disclosure" aria-label={`${t.folder}: ${snapshot.root.name}`} aria-expanded={open} onPress={()=>toggleBranch(rootId)}><Icon icon={ArrowRight01Icon} size={20}/></Button>}</div></div>}
     {open && <ScrollShadow hideScrollBar size={16} ref={scroll} className="fms-sidebar-folder-tree" style={{blockSize: snapshot.rows.length ? snapshot.rows.length*ROW_HEIGHT : 36}} onWheelCapture={takeScrollControl} onTouchStartCapture={takeScrollControl} onTouchMoveCapture={takeScrollControl} onPointerDownCapture={takeScrollControl} onKeyDownCapture={takeScrollControl} role="tree" aria-label={t.folder} tabIndex={0} aria-activedescendant={focused && snapshot.rows.some(row => row.key === focused) ? id + '-' + encodeURIComponent(focused) : undefined} onKeyDown={keyboard}>
       <div className="fms-sidebar-folder-canvas" style={{ height: virtual.getTotalSize() }}>
         {visible.map(item => {
                 const row = snapshot.rows[item.index]!;
-                return <div key={row.key} id={id + '-' + encodeURIComponent(row.key)} data-folder-key={row.key} data-folder-parent={row.parent??''} data-folder-page={row.page} className={`fms-sidebar-folder-row${active && selected === row.folder?.id ? ' is-active' : ''}`} style={{ top: item.start, height: ITEM_HEIGHT, insetInlineStart: Math.min(row.depth, 6) * 14, paddingInlineStart: 0 }} role={row.folder ? 'treeitem' : undefined} aria-level={row.folder ? row.depth : undefined} aria-selected={row.folder ? active && selected === row.folder.id : undefined} aria-expanded={row.folder && row.folder.hasChildFolders !== false ? snapshot.expanded.has(row.folder.id) : undefined} data-tree-focus={focused === row.key} data-folder-workspace={client.workspace} data-move-folder={row.folder && !row.folder.readOnly ? row.folder.id : undefined} data-folder-expandable={row.folder?.hasChildFolders !== false && !!row.folder}>
+                return <div key={row.key} id={id + '-' + encodeURIComponent(row.key)} data-folder-key={row.key} data-folder-parent={row.parent??''} data-folder-page={row.page} className={`fms-sidebar-folder-row${active && selected === row.folder?.id ? ' is-active' : ''}`} style={{ top: item.start, height: ITEM_HEIGHT, insetInlineStart: Math.min(row.depth, 6) * 14, paddingInlineStart: 0 }} role={row.folder ? 'treeitem' : undefined} aria-level={row.folder ? row.depth : undefined} aria-selected={row.folder ? active && selected === row.folder.id : undefined} aria-expanded={row.folder && row.folder.hasChildFolders !== false ? snapshot.expanded.has(row.folder.id) : undefined} data-tree-focus={focused === row.key} data-folder-workspace={client.workspace} data-move-folder={canMove && row.folder && !row.folder.readOnly ? row.folder.id : undefined} data-folder-expandable={row.folder?.hasChildFolders !== false && !!row.folder}>
             <div className="fms-folder-row-content">{row.folder ? <>
               <Button variant="ghost" className="fms-nav fms-sidebar-folder-name" excludeFromTabOrder onPress={() => { setFocused(row.key); chooseVisibleFolder(row.folder!); }}><Icon icon={Folder01Icon} size={20}/><span title={row.folder.name}>{row.folder.name}</span></Button>
               {row.folder.hasChildFolders !== false && <Button variant="ghost" isIconOnly excludeFromTabOrder className="fms-folder-disclosure" aria-label={row.folder.name} aria-expanded={snapshot.expanded.has(row.folder.id)} onPress={() => { setFocused(row.key); toggleBranch(row.folder!.id, row.folder!, row.parent); }}><Icon icon={ArrowRight01Icon} size={20}/></Button>}

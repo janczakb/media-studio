@@ -70,3 +70,20 @@ controls RTL direction, but EN/PL are the bundled dictionaries. Some specialized
 surfaces still have direct EN/PL copy; do not claim total language coverage.
 Laravel translations use `media-studio::` and host files under
 `lang/vendor/media-studio/{locale}`. They do not register JS catalogs.
+
+
+## Shared picker navigation
+
+`pickerLayout('compact'|'folders'|'workspaces')` and opt-in
+`rememberLocation(workspace: true, folder: true, key: ..., ttl: ...)` are shared by
+StudioMediaPicker and both upload adapters. High-level fields map per-workspace
+initial/scope folders through studioWorkspaceFolders(); low-level StudioPicker
+uses workspaceFolders(). Allowlist max20 workspaces; selection max120 references.
+Remembering uses the configured Laravel cache, scoped by principal/tenant/field
+and folder policy, and reauthorizes restored destinations. It never caches access.
+RichEditorStudioPlugin and MarkdownStudio::attach accept configurePicker closures;
+SelectFileAction accepts configureStudioPickerUsing(). Resolve custom low-level
+actions with the configured field's resolveSelectedReference(), not only static
+resolveSelection(), so folder and MIME policies remain server-enforced. See
+/filament-picker-navigation for exact supported examples. Selected existing assets
+remain references; upload fields still target the first configured workspace.

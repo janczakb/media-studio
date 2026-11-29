@@ -21,3 +21,26 @@ return [
 ```
 
 Set `store` to `null` to use the application's default store, or `catalog_ttl` to `0` to bypass catalog caching. Workspace authorization is checked on every request.
+
+
+## Global store and subsystem overrides
+
+`media-studio.cache.store` is the fallback for search/OCR locks, AI analysis locks
+and video capability caching, as well as Studio catalogs, notification counts,
+API usage summaries, audio waveform locks, trash-maintenance rotation and optional
+picker location preferences. `search.cache_store`, `intelligence.cache_store` and
+`video_editing.cache_store` can explicitly override the global store. Their null
+value inherits Studio's store, then Laravel's default.
+
+Set a distinct `cache.prefix` for separate Studio installations sharing a store.
+Use the same stores and prefixes on all web and queue-worker processes. Changing
+a lock's store/prefix while workers are running separates the old and new locks;
+drain and restart those workers together when changing this configuration.
+A persistent shared store with atomic locks is required for coordination across
+servers; a process-local array store does not provide cross-request persistence.
+
+Picker location hints are opt-in through PHP `rememberLocation()`. Their default
+TTL is `cache.picker_location_ttl = 2592000` (30 days); see
+[Picker navigation](/filament-picker-navigation) for user/tenant isolation,
+workspace/folder options and stale-destination handling. Cache never replaces
+current authorization or selection validation.

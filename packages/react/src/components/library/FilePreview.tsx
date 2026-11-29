@@ -118,6 +118,7 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
     document.addEventListener('pointerdown',outside,true);
     return()=>document.removeEventListener('pointerdown',outside,true);
   },[inline,keyboardTarget,menuOpen]);
+  const [previewDock,setPreviewDock]=useState<HTMLDivElement|null>(null);
   const [previewOverlays,setPreviewOverlays]=useState<HTMLDivElement|null>(null);
   const [sharing,setSharing]=useState(false);
   const [move,setMove] = useState<Entry|null>(null);
@@ -496,7 +497,7 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
                 <Button isIconOnly variant="tertiary" className="fms-preview-previous" aria-label={t.previousFile} isDisabled={loading||isClosing||isDrawing||!canPrevious} onPress={()=>void navigate('previous')}><span className="fms-preview-icon"><Icon icon={ArrowLeft01Icon}/></span></Button>
                 <Button isIconOnly variant="tertiary" className="fms-preview-next" aria-label={t.nextFile} isDisabled={loading||isClosing||isDrawing||!canNext} onPress={()=>void navigate('next')}><span className="fms-preview-icon"><Icon icon={ArrowRight01Icon}/></span></Button>
               </>}
-              <PreviewTools entry={entry} workspace={workspace} options={options} portal={portal} t={t}
+              <PreviewTools entry={entry} workspace={workspace} options={options} portal={portal} dockTarget={previewDock} t={t}
                 closing={isClosing} editing={videoEditing || isDrawing}
                 canDownload={allowDownload&&!isClosing}
                 canComments={options.comments!==false&&!!transport.comments&&!isClosing}
@@ -521,6 +522,7 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
           </div>
 
           </div>
+          <div ref={setPreviewDock} className="fms-preview-dock-layer"/>
           {!inline&&<AssistantPreviewSlot/>}
           <div ref={setPreviewOverlays} className="fms-preview-overlays"/>
   </>;

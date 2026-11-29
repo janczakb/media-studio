@@ -14,8 +14,8 @@ use Filament\Forms\Components\RichEditor\RichEditorTool;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Grid;
 use Filament\Support\Enums\Width;
-use Filament\Support\Icons\Heroicon;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\HtmlString;
 use Illuminate\Validation\Rule;
 
 final readonly class RichEditorStudioPlugin implements HasFileAttachmentProvider, RichContentPlugin
@@ -32,8 +32,22 @@ final readonly class RichEditorStudioPlugin implements HasFileAttachmentProvider
         ?array $acceptedMimeTypes = StudioPicker::INLINE_IMAGE_MIMES,
         private bool $allowUpload = true,
         private bool $persistAttachmentIds = false,
+        private ?\Closure $configurePicker = null,
     ) {
         $this->acceptedMimeTypes = StudioPicker::normalizeMimeTypes($acceptedMimeTypes);
+    }
+
+    private function makePicker(): StudioPicker
+    {
+        $picker = StudioPicker::make('reference')->hiddenLabel()
+            ->studio($this->workspace, $this->moduleUrl, $this->stylesheetUrl)
+            ->acceptedMimeTypes($this->acceptedMimeTypes)->allowUpload($this->allowUpload)
+            ->suggestEditorAlt($this->workspace)->required();
+        if ($this->configurePicker !== null) {
+            ($this->configurePicker)($picker);
+        }
+
+        return $picker;
     }
 
     public function getFileAttachmentProvider(): ?FileAttachmentProvider
@@ -56,7 +70,7 @@ final readonly class RichEditorStudioPlugin implements HasFileAttachmentProvider
         return [
             RichEditorTool::make(self::TOOL)
                 ->label(__('media-studio::editor.library'))
-                ->icon(Heroicon::OutlinedPhoto)
+                ->icon(fn (): HtmlString => new HtmlString(view('media-studio::filament.icons.studio')->render()))
                 ->action(),
         ];
     }
@@ -69,13 +83,7 @@ final readonly class RichEditorStudioPlugin implements HasFileAttachmentProvider
                 ->modalWidth(Width::SevenExtraLarge)
                 ->modalSubmitActionLabel(__('media-studio::editor.insert'))
                 ->schema([
-                    StudioPicker::make('reference')
-                        ->hiddenLabel()
-                        ->studio($this->workspace, $this->moduleUrl, $this->stylesheetUrl)
-                        ->acceptedMimeTypes($this->acceptedMimeTypes)
-                        ->allowUpload($this->allowUpload)
-                        ->suggestEditorAlt($this->workspace)
-                        ->required(),
+                    $this->makePicker(),
                     Grid::make(2)->schema([StudioPicker::renditionField($this->workspace, $this->acceptedMimeTypes),
                         TextInput::make('alt')
                             ->label(__('media-studio::editor.alt'))
@@ -93,7 +101,7 @@ final readonly class RichEditorStudioPlugin implements HasFileAttachmentProvider
                         'editorSelection.head' => ['sometimes', 'integer', 'min:0'],
                     ])->validate()['editorSelection'];
 
-                    $file = StudioPicker::resolveSelection($this->workspace, $data, $this->acceptedMimeTypes);
+                    $file = $this->makePicker()->resolveSelectedReference($data);
                     $node = StudioPicker::isInlineImage($file['mimeType'])
                         ? ['type' => 'image', 'attrs' => ['src' => $file['url'], 'alt' => $alt, ...$this->imageAttributes($data, $file)]]
                         : ['type' => 'text', 'text' => $file['name'], 'marks' => [['type' => 'link', 'attrs' => ['href' => $file['url']]]]];

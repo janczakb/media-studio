@@ -20,6 +20,7 @@ interface Props {
   workspace: string;
   options: StudioOptions;
   portal: HTMLDivElement;
+  dockTarget: HTMLDivElement|null;
   t: Messages;
   editing: boolean;
   closing?:boolean;
@@ -41,7 +42,7 @@ interface Props {
   onEditing: (editing: boolean) => void;
 }
 
-export function PreviewTools({entry, workspace, options, portal, t, editing, closing=false, canTrash, showTrash, canDownload, canComments, commentsActive, onDownload, onComments, canDraw, drawingReady, annotationsVisible, hasAnnotations, onDraw, onToggleAnnotations, onTrash, onChanged, onEditing}: Props) {
+export function PreviewTools({entry, workspace, options, portal, dockTarget, t, editing, closing=false, canTrash, showTrash, canDownload, canComments, commentsActive, onDownload, onComments, canDraw, drawingReady, annotationsVisible, hasAnnotations, onDraw, onToggleAnnotations, onTrash, onChanged, onEditing}: Props) {
   const assistant=useAssistantPreview();
   const showAgent=assistant.enabled&&!editing;
   const owner = JSON.stringify([workspace, entry.id, entry.versionId]);
@@ -77,7 +78,7 @@ export function PreviewTools({entry, workspace, options, portal, t, editing, clo
   return <>
     {enabled && entry.mediaType === 'video' && <VideoTools key={owner} entry={entry} workspace={workspace}
       options={options} t={t} onChanged={onChanged} onEditing={onEditing} onTrimReady={onTrimReady}/>}
-    <PreviewDockOverride width={barWidth} visible={enabled&&count>0} closing={closing}>
+    <PreviewDockOverride target={dockTarget} width={barWidth} visible={enabled&&count>0} closing={closing}>
           <ActionContent>
             {visible.map((action, index) => {
               const builtIns: Record<string, {label: string; icon: NonNullable<PreviewAction['icon']>}> = {
@@ -113,7 +114,7 @@ export function PreviewTools({entry, workspace, options, portal, t, editing, clo
               </AnimatePresence>
               </div>;
             })}
-            {showAgent&&<AssistantToggle locale={options.locale??'en'}/>}
+            {showAgent&&<AssistantToggle/>}
           </ActionContent>
     </PreviewDockOverride>
   </>;

@@ -33,8 +33,9 @@ export function createHttpTransport(options: {baseUrl: string; csrfToken?: () =>
       if (!navigationListeners.size) {channel?.close(); channel = null;}
     };
   }
-  async function request<T>(path: string, signal: AbortSignal, body?: BodyInit, method?: 'PATCH' | 'POST' | 'PUT' | 'DELETE'): Promise<T> {
+  async function request<T>(path: string, signal: AbortSignal, body?: BodyInit, method?: 'PATCH' | 'POST' | 'PUT' | 'DELETE', idempotencyKey?: string): Promise<T> {
     const headers = new Headers({Accept: 'application/json'});
+    if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey);
     if (typeof body === 'string') headers.set('Content-Type', 'application/json');
     if ((body !== undefined || method !== undefined) && options.csrfToken) headers.set('X-CSRF-TOKEN', options.csrfToken());
     const response = await fetch(base + path, {signal, headers, credentials: options.credentials ?? 'same-origin', method: method ?? (body === undefined ? 'GET' : 'POST'), ...(body === undefined ? {} : {body})});
@@ -222,6 +223,15 @@ export function createHttpTransport(options: {baseUrl: string; csrfToken?: () =>
       if (!response.ok) throw new StudioHttpError(response.status, data && typeof data === 'object' && 'message' in data && typeof data.message === 'string' ? data.message : 'Upload failed.');
       return data as Entry;
     },
+    replaceFile: (workspace, entry, revision, file, key, signal) => {
+      const body = new FormData();
+      body.append('file', file);
+      body.append('revision', String(revision));
+      return request(path(workspace, `entries/${encodeURIComponent(entry)}/replace-file`), signal, body, 'POST', key);
+    },
+    duplicateFile: (workspace, entry, revision, name, key, signal) => request(
+      path(workspace, `entries/${encodeURIComponent(entry)}/duplicate-file`), signal, JSON.stringify({revision, name}), 'POST', key,
+    ),
     archiveUrl: (workspace, entries) => {
       const params = new URLSearchParams();
       entries.forEach((id, index) => params.set(`entries[${index}]`, id));

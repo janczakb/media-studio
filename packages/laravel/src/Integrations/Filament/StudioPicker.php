@@ -9,14 +9,17 @@ use Filament\Forms\Components\Field;
 use Filament\Forms\Components\Select;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
+use Filament\Support\Components\Attributes\ExposedLivewireMethod;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Livewire\Attributes\Renderless;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use UseFlex\MediaStudio\Http\ApiUrl;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Library\MediaReferences;
+use UseFlex\MediaStudio\Library\ThumbnailProjection;
 use UseFlex\MediaStudio\Renditions\Renditions;
 
 final class StudioPicker extends Field
@@ -29,6 +32,67 @@ final class StudioPicker extends Field
 
     private array $studioOptions = [];
 
+    private ?array $rememberedLocation = null;
+
+    public function rememberLocation(bool $workspace = true, bool $folder = true, ?string $key = null, ?int $ttl = null): static
+    {
+        if ($key !== null && (strlen($key) > 191 || $key === '')) {
+            throw new InvalidArgumentException('Picker preference key must contain 1–191 characters.');
+        }
+        $ttl ??= (int) config('media-studio.cache.picker_location_ttl', 2592000);
+        if ($ttl < 1 || $ttl > 7776000) {
+            throw new InvalidArgumentException('Picker preference TTL must be between 1 second and 90 days.');
+        }
+        $this->rememberedLocation = ($workspace || $folder) ? compact('workspace', 'folder', 'key', 'ttl') : null;
+
+        return $this;
+    }
+
+    #[ExposedLivewireMethod]
+    #[Renderless]
+    public function rememberStudioLocation(array $location): void
+    {
+        abort_if($this->rememberedLocation === null, 403);
+        app(PickerLocationPreferences::class)->write($this->locationIdentity(), $this->studioOptions, $location, $this->rememberedLocation['ttl']);
+    }
+
+    private function locationIdentity(): string
+    {
+        $livewire = $this->getLivewire();
+        $action = method_exists($livewire, 'getMountedAction') ? $livewire->getMountedAction() : null;
+
+        return $livewire::class.':'.($this->rememberedLocation['key'] ?? implode(':', [$action?->getSchemaComponent()?->getKey(), $action?->getName(), $this->getKey()]));
+    }
+
+    public function assertSelectedReferences(array $references): void
+    {
+        $options = $this->studioOptions;
+        $workspace = $options['workspaceIds'] ?? $options['workspaceId'];
+        $allowed = StudioWorkspaceScope::normalize($workspace);
+        abort_if(count($references) > ($options['selectionLimit'] ?? 1), 422, __('media-studio::editor.file_limit', ['limit' => $options['selectionLimit'] ?? 1]));
+        $files = StudioWorkspaceScope::resolve($workspace, $references);
+        foreach ($files as $file) {
+            abort_unless(self::matchesMime($file['mimeType'], $options['pickerMimeTypes'] ?? null), 422, __('media-studio::editor.unsupported_type'));
+        }
+        $folders = $options['pickerWorkspaceFolders'] ?? [];
+        if (count($allowed) === 1) {
+            $folders[$allowed[0]] ??= ['scope' => $options['pickerScopedFolder'] ?? null];
+        }
+        StudioWorkspaceScope::assertFolders($files, $allowed[0], $folders);
+    }
+
+    /** Resolve against the configured workspace, MIME and folder policies on the server. */
+    public function resolveSelectedReference(array $data): array
+    {
+        $options = $this->studioOptions;
+        $workspace = $options['workspaceIds'] ?? $options['workspaceId'];
+        $file = self::resolveSelection($workspace, $data, $options['pickerMimeTypes'] ?? null);
+        $selected = self::selectedWorkspace($workspace, $data);
+        StudioFolderScope::assert($selected, [$file], $options['pickerWorkspaceFolders'][$selected]['scope'] ?? $options['pickerScopedFolder'] ?? null);
+
+        return $file;
+    }
+
     /** Serializable presentation options for the shared React picker. */
     public function studioOptions(array $options): static
     {
@@ -38,7 +102,51 @@ final class StudioPicker extends Field
         if (array_diff_key($options, $allowed) !== []) {
             throw new InvalidArgumentException('Use the picker methods for workspace, folder, MIME, upload and selection restrictions.');
         }
+        if (isset($options['layout']) && is_array($options['layout'])) {
+            $options['layout'] = array_replace($this->studioOptions['layout'] ?? [], $options['layout']);
+        }
         $this->studioOptions = array_replace($this->studioOptions, $options);
+
+        return $this;
+    }
+
+    public static function validatePickerLayout(string $layout): void
+    {
+        if (! in_array($layout, ['compact', 'folders', 'workspaces'], true)) {
+            throw new InvalidArgumentException('Unknown Studio picker layout.');
+        }
+    }
+
+    public function pickerLayout(string $layout): static
+    {
+        self::validatePickerLayout($layout);
+        $this->studioOptions['layout']['picker'] = $layout;
+
+        return $this;
+    }
+
+    public static function normalizeWorkspaceFolders(array $folders): array
+    {
+        if (count($folders) > 20) {
+            throw new InvalidArgumentException('Configure at most 20 workspace folder scopes.');
+        }
+        foreach ($folders as $workspace => $options) {
+            if (! is_string($workspace) || ! Str::isUlid($workspace) || ! is_array($options) || array_diff(array_keys($options), ['initial', 'scope']) !== []) {
+                throw new InvalidArgumentException('Invalid Studio workspace folder configuration.');
+            }
+            foreach ($options as $folder) {
+                if ($folder !== null && (! is_string($folder) || ! Str::isUlid($folder))) {
+                    throw new InvalidArgumentException('Studio folders require valid ULIDs.');
+                }
+            }
+        }
+
+        return $folders;
+    }
+
+    public function workspaceFolders(array $folders): static
+    {
+        $this->studioOptions['pickerWorkspaceFolders'] = self::normalizeWorkspaceFolders($folders);
 
         return $this;
     }
@@ -102,7 +210,7 @@ final class StudioPicker extends Field
 
     public function thumbnailPreset(?string $preset): static
     {
-        \UseFlex\MediaStudio\Library\ThumbnailProjection::validatePreset($preset);
+        ThumbnailProjection::validatePreset($preset);
         $this->studioOptions['pickerThumbnailPreset'] = $preset;
 
         return $this;
@@ -157,13 +265,14 @@ final class StudioPicker extends Field
             throw new InvalidArgumentException('A Studio workspace ULID is required.');
         }
 
+        unset($this->studioOptions['workspaceId'], $this->studioOptions['workspaceIds']);
+
         $this->studioOptions = [
             ...$this->studioOptions,
             ...(is_array($workspace) ? ['workspaceIds' => $scopes] : ['workspaceId' => $workspace]),
             'moduleUrl' => $moduleUrl,
             'stylesheetUrl' => $stylesheetUrl,
             'baseUrl' => ApiUrl::base(),
-            'locale' => app()->getLocale() === 'pl' ? 'pl' : 'en',
         ];
 
         return $this;
@@ -300,15 +409,49 @@ final class StudioPicker extends Field
 
     public static function principal(): Principal
     {
+        return Principal::fromUser(self::actor());
+    }
+
+    public static function actor(): Authenticatable
+    {
         $panel = app()->bound('filament') ? Filament::getCurrentPanel() : null;
         $actor = $panel === null ? auth()->user() : $panel->auth()->user();
         abort_unless($actor instanceof Authenticatable, 403);
 
-        return Principal::fromUser($actor);
+        return $actor;
     }
 
     public function getStudioOptions(): array
     {
-        return ['primaryColor' => config('media-studio.appearance.primary_color', '#0866ff'), ...$this->studioOptions];
+        $allowed = $this->studioOptions['workspaceIds'] ?? (isset($this->studioOptions['workspaceId']) ? [$this->studioOptions['workspaceId']] : []);
+        if (array_diff(array_keys($this->studioOptions['pickerWorkspaceFolders'] ?? []), $allowed) !== []) {
+            throw new InvalidArgumentException('Folder scopes must belong to a configured Studio workspace.');
+        }
+        if (count($allowed) > 1 && (($this->studioOptions['pickerInitialFolder'] ?? null) !== null || ($this->studioOptions['pickerScopedFolder'] ?? null) !== null)) {
+            throw new InvalidArgumentException('Use workspaceFolders() for multiple workspaces.');
+        }
+        if (isset($this->studioOptions['layout']['picker'])) {
+            self::validatePickerLayout($this->studioOptions['layout']['picker']);
+        }
+
+        $options = [
+            'primaryColor' => config('media-studio.appearance.primary_color', '#0866ff'),
+            'locale' => str_replace('_', '-', app()->getLocale()),
+            ...$this->studioOptions,
+        ];
+        if ($this->rememberedLocation !== null) {
+            $options['pickerRememberLocation'] = true;
+            $saved = app(PickerLocationPreferences::class)->read($this->locationIdentity(), $this->studioOptions);
+            if ($saved !== null) {
+                $workspace = $this->rememberedLocation['workspace'] ? $saved['workspaceId'] : $allowed[0];
+                $folder = $options['pickerWorkspaceFolders'][$workspace]['initial'] ?? $options['pickerWorkspaceFolders'][$workspace]['scope'] ?? $options['pickerInitialFolder'] ?? $options['pickerScopedFolder'] ?? null;
+                if ($this->rememberedLocation['folder'] && $saved['workspaceId'] === $workspace) {
+                    $folder = $saved['folderId'];
+                }
+                $options['pickerInitialLocation'] = ['workspaceId' => $workspace, 'folderId' => $folder];
+            }
+        }
+
+        return $options;
     }
 }

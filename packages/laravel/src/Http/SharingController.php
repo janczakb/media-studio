@@ -206,10 +206,10 @@ final class SharingController
         $failed = [];
         foreach ($links as $link) {
             try {
-                StudioMail::raw('You have been invited to view a shared collection in Media Studio. Sign in with the verified email address receiving this message to open it.
-
-'.$link['url'],
-                    fn ($message) => $message->to($link['recipientEmail'])->subject('Media Studio invitation'));
+                StudioMail::raw(
+                    __('media-studio::pages.collection_invitation_email', ['url' => $link['url']]),
+                    fn ($message) => $message->to($link['recipientEmail'])->subject(__('media-studio::pages.collection_invitation_subject')),
+                );
             } catch (TransportExceptionInterface $error) {
                 report($error);
                 $failed[] = $link['recipientEmail'];

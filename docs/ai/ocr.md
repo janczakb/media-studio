@@ -8,6 +8,16 @@ can be extracted without a paid OCR request. For a textless image/page, the
 shipped OCR adapter uses Google Vision. Install the optional search migrations
 and configure the provider credential before enabling it.
 
+```bash
+php artisan vendor:publish --tag=media-studio-search-migrations
+php artisan migrate
+```
+
+For a first run, set the server-side `FLEX_MEDIA_STUDIO_VISION_KEY`, enable OCR
+for just images or just scanned PDFs, and keep automatic extraction off until
+you verify a sample. For scanned PDFs, install Poppler and check the binary
+paths on the worker host.
+
 ## OCR for images and scanned PDF pages
 
 OCR is independent of visual labels. You can leave `intelligence.enabled` off
@@ -53,7 +63,15 @@ Moondream and Rekognition image-label adapters do not become document OCR engine
 ],
 ```
 
-Use `media-studio:search-extract` as above. JPEG, PNG, WebP and AVIF are supported;
+Run [one explicit extraction](#run-one-explicit-extraction) to test this profile.
+With the example's `skip` policy, files over 1 MiB are skipped even though
+`max_source_bytes` is 4 MiB. Use `bounded` if you intend to admit larger sources
+up to that cap. The OCR image sent to the provider has a separate 4 MiB limit.
+Leave `language_hints` empty for provider detection or supply up to eight
+supported language hints, for example `['pl', 'en']`. Hints guide recognition
+without translating the output.
+
+JPEG, PNG, WebP and AVIF are supported;
 AVIF is temporarily decoded into a provider-compatible JPEG when needed. Image OCR
 reads the managed original under the text-extraction source cap; it does not use
 the separate visual-tagging rendition selector. It never uploads a publicly
@@ -82,7 +100,7 @@ all-language copies are not stored.
 php artisan media-studio:search-extract WORKSPACE_ID ENTRY_ID user USER_ID
 ```
 
-The registered principal needs the source workspace's processing access. Use an
+The registered principal needs workspace access and `studio.files.process` (or your configured equivalent). Use an
 actual managed entry ID; this command does not recursively scan the library.
 For new uploads, opt into [automatic content admission](/search-content-indexing#automatically-extract-newly-uploaded-content)
 and run the `media-content` queue. Existing/imported files are not automatically
@@ -95,6 +113,18 @@ and synchronize the prepared projections. Extraction alone does not configure
 an engine or its semantic embedder. See [content indexing](/search-content-indexing)
 and [semantic retrieval](/semantic-search).
 
+## Verify the result in Studio
+
+- For an image with a readable phrase, open its current preview and look for
+  the OCR text section. It requires `studio.ai.view` and shows up to 4,000
+  characters. The preview can be marked partial because of processing limits
+  or because it only shows an excerpt.
+- For a scanned PDF, use a textless page with a known phrase. After extraction
+  and successful synchronization, search for that phrase using **Inside files**.
+  The image inspector's OCR text section is specific to images.
+- Repeat with a PDF that already contains selectable text. The native extraction
+  path should find the phrase without an OCR request for the page.
+
 ## Diagnose results
 
 | Outcome | Meaning / next step |
@@ -102,6 +132,7 @@ and [semantic retrieval](/semantic-search).
 | PDF has readable text already | Native text extraction is used for those pages; OCR is reserved for textless pages. |
 | Partial extraction | Page, character or admission-time budget ended; it is not full-document coverage. |
 | Empty OCR text | The image/page may contain no recognizable text; do not fabricate a successful transcript. |
+| `skipped_size` | Check both the large-file threshold and source cap, then choose `skip` or `bounded` deliberately. |
 | No automatic job | Check content.enabled, automatic, MIME/size admission, pending-job cap and async queue. |
 | Upload shows only a file icon | OCR is not thumbnail generation; configure [document thumbnails](/document-thumbnails) separately. |
 | Old text after replacing a file | Inspect version/profile state and synchronization; stale source fingerprints are rejected rather than trusted. |

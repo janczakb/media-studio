@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace UseFlex\MediaStudio\Tests\Filament;
 
+use Bjanczak\BladeHugeicons\BladeHugeiconsServiceProvider;
 use Bjanczak\FilamentFlexFields\Filament\Forms\Components\FlexRichEditor;
+use Bjanczak\FilamentFlexFields\FilamentFlexFieldsServiceProvider;
 use BladeUI\Heroicons\BladeHeroiconsServiceProvider;
 use BladeUI\Icons\BladeIconsServiceProvider;
+use Filament\Actions\Action;
 use Filament\Actions\ActionsServiceProvider;
 use Filament\Actions\Concerns\InteractsWithActions;
 use Filament\Actions\Contracts\HasActions;
@@ -20,8 +23,12 @@ use Filament\Schemas\Contracts\HasSchemas;
 use Filament\Schemas\Schema;
 use Filament\Schemas\SchemasServiceProvider;
 use Filament\Support\SupportServiceProvider;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Schema as DatabaseSchema;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Livewire\Livewire;
@@ -50,7 +57,27 @@ final class RichEditorStudioPluginTest extends TestCase
             ActionsServiceProvider::class,
             SchemasServiceProvider::class,
             FormsServiceProvider::class,
+            BladeHugeiconsServiceProvider::class,
+            ...class_exists(FilamentFlexFieldsServiceProvider::class) ? [FilamentFlexFieldsServiceProvider::class] : [],
         ];
+    }
+
+    public function test_editor_hooks_share_navigation_and_enforce_their_folder_policy(): void
+    {
+        $workspace = $this->workspace();
+        $folder = $this->postJson($this->url($workspace, 'folders'), ['name' => 'Approved images'])->assertCreated()->json('id');
+        $file = $this->withHeader('Idempotency-Key', hash('sha256', 'editor-outside-scope'))->postJson($this->url($workspace, 'uploads'), ['file' => UploadedFile::fake()->image('outside.png')])->assertCreated()->json();
+        foreach (['body', 'markdown'] as $name) {
+            $component = Livewire::test(StudioConfiguredEditorFixture::class, compact('workspace', 'folder'));
+            $component->call('mountAction', RichEditorStudioPlugin::TOOL, ['editorSelection' => ['type' => 'text', 'anchor' => 1, 'head' => 1]], ['schemaComponent' => 'form.'.$name]);
+            $picker = $component->instance()->getMountedAction()->getSchema(Schema::make($component->instance()))->getComponents()[0];
+            $options = $picker->getStudioOptions();
+            $this->assertSame('folders', $options['layout']['picker']);
+            $this->assertSame($folder, $options['pickerScopedFolder']);
+            $this->assertTrue($options['pickerRememberLocation']);
+            $this->assertFalse($options['upload']['enabled']);
+            $component->set('mountedActions.0.data.reference', ['assetId' => $file['id'], 'versionId' => $file['versionId']])->call('callMountedAction')->assertHasErrors();
+        }
     }
 
     public function test_native_action_renders_picker_and_dispatches_an_image_at_the_saved_selection(): void
@@ -298,6 +325,38 @@ final class RichEditorStudioPluginTest extends TestCase
         $this->assertTrue($picker->hasStudioLayoutSwitcher());
     }
 
+    public function test_usage_backed_picker_restores_order_and_protects_shared_originals(): void
+    {
+        DatabaseSchema::create('studio_gallery_owners', fn (Blueprint $table) => $table->id());
+        $owner = new StudioGalleryOwnerFixture;
+        $owner->saveOrFail();
+        config()->set('media-studio.usage_owners', ['studio-gallery' => StudioGalleryOwnerFixture::class]);
+        Gate::define('update', fn ($actor, StudioGalleryOwnerFixture $record): bool => $record->is($owner));
+
+        $workspace = $this->workspace();
+        $keys = [];
+        $files = [];
+        foreach (['first.png', 'second.png'] as $name) {
+            $files[] = $file = $this->withHeader('Idempotency-Key', 'usage-picker-'.sha1($name))
+                ->postJson($this->url($workspace, 'uploads'), ['file' => UploadedFile::fake()->image($name)])
+                ->assertCreated()->json();
+            $keys[] = $file['id'].':'.$file['versionId'];
+        }
+        $parameters = ['workspace' => $workspace, 'owner' => $owner];
+        $order = array_reverse($keys);
+        Livewire::test(StudioUsageGalleryFixture::class, $parameters)
+            ->set('data.gallery', $order)->call('save')->assertHasNoErrors()->assertSet('saved', []);
+        $this->assertDatabaseCount('fms_usages', 2);
+        $this->assertDatabaseCount('fms_asset_versions', 2);
+        $this->postJson($this->url($workspace, 'entries/'.$files[0]['id'].'/trash'), ['revision' => $files[0]['revision']])->assertConflict();
+        Livewire::test(StudioUsageGalleryFixture::class, $parameters)
+            ->assertSet('data.gallery', $order)
+            ->set('data.gallery', [$keys[0], $keys[0]])->call('save')->assertHasErrors('data.gallery')
+            ->set('data.gallery', [])->call('save')->assertHasNoErrors();
+        $this->assertDatabaseCount('fms_usages', 0);
+        $this->assertDatabaseCount('fms_asset_versions', 2);
+    }
+
     public function test_native_action_rejects_a_reference_from_another_workspace(): void
     {
         $workspace = $this->workspace();
@@ -350,12 +409,6 @@ final class StudioFlexEditorFixture extends StudioRichEditorFixture
                 ->toolbarButtons([[RichEditorStudioPlugin::TOOL]]),
         ]);
     }
-
-    public function render(): string
-    {
-        // Exercise real field/action commands; browser rendering is a separate acceptance gate.
-        return '<div></div>';
-    }
 }
 
 final class StudioMediaPickerFixture extends StudioRichEditorFixture
@@ -372,11 +425,60 @@ final class StudioMediaPickerFixture extends StudioRichEditorFixture
                 ->multiple()->maxFiles(3)->reorderable()->acceptedFileTypes(['image/png'])->scopedFolder($this->folder)
                 ->layout(fn (): string => 'grid')->layoutSwitcher(fn (): bool => false)
                 ->fileActions([
-                    \Filament\Actions\Action::make('inspectFile')->label('Inspect')->icon('heroicon-o-eye')->iconButton()
+                    Action::make('inspectFile')->label('Inspect')->icon('heroicon-o-eye')->iconButton()
                         ->action(function (array $file, Component $livewire): void {
                             $livewire->inspectedFile = $file['name'];
                         }),
                 ]),
         ]);
+    }
+}
+
+final class StudioConfiguredEditorFixture extends StudioRichEditorFixture
+{
+    #[Locked]
+    public string $folder;
+
+    public function form(Schema $schema): Schema
+    {
+        $configure = fn (StudioPicker $picker) => $picker->pickerLayout('folders')->folders(scope: $this->folder)->rememberLocation(key: 'editor-test');
+
+        return $schema->statePath('data')->components([
+            RichEditor::make('body')->plugins([new RichEditorStudioPlugin($this->workspace, '/studio.js', allowUpload: false, configurePicker: $configure)])->toolbarButtons([[RichEditorStudioPlugin::TOOL]]),
+            MarkdownStudio::attach(MarkdownEditor::make('markdown'), $this->workspace, '/studio.js', allowUpload: false, configurePicker: $configure),
+        ]);
+    }
+}
+
+final class StudioGalleryOwnerFixture extends Model
+{
+    protected $table = 'studio_gallery_owners';
+
+    public $timestamps = false;
+}
+
+final class StudioUsageGalleryFixture extends StudioRichEditorFixture
+{
+    #[Locked]
+    public StudioGalleryOwnerFixture $owner;
+
+    public array $saved = [];
+
+    public function mount(): void
+    {
+        $this->form->fill([]);
+    }
+
+    public function form(Schema $schema): Schema
+    {
+        return $schema->model($this->owner)->statePath('data')->components([
+            StudioMediaPicker::make('gallery')->studio($this->workspace, '/studio.js')
+                ->multiple()->maxFiles(3)->reorderable()->storeAsStudioUsages(),
+        ]);
+    }
+
+    public function save(): void
+    {
+        $this->saved = $this->form->getState();
     }
 }

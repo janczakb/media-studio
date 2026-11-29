@@ -29,7 +29,7 @@ final class IndexSearch extends Command
 
             return self::FAILURE;
         }
-        $lock = Cache::store(config('media-studio.search.cache_store'))->lock('fms:search:'.hash('sha256', (string) config('media-studio.search.meilisearch.host').$search->index()), 60);
+        $lock = Cache::store(config('media-studio.search.cache_store') ?? config('media-studio.cache.store'))->lock((string) config('media-studio.cache.prefix', 'fms').':search:'.hash('sha256', (string) config('media-studio.search.meilisearch.host').$search->index()), 60);
         if (! $lock->get()) {
             $this->error('Another index submission is running.');
 

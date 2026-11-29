@@ -69,3 +69,20 @@ Add the MIME types your application accepts to `upload.mime_types` in the
 published configuration. Common examples are `audio/mpeg`, `audio/wav`,
 `audio/x-wav`, `video/mp4` and `video/webm`. Playback depends on the browser
 supporting the file's codec. Unsupported files remain downloadable.
+
+## Replace or duplicate a managed file
+
+Open a file's action menu and choose **Replace file** to upload a new revision
+with the same file format. Studio keeps the file's identity, name, folder, tags
+and shares. Pinned references continue to resolve the version they selected.
+Preview and search processing run again for the new version according to the
+workspace and server configuration.
+
+Choose **Duplicate file** to create a separate file with a new name in the
+same folder. The duplicate starts with the bytes of the current original.
+It has its own version history, tags, comments and sharing settings.
+
+Both actions use the normal upload size and type limits. Replacement requires
+view, file-update and upload permissions. Duplication requires view, download and
+upload permissions. These actions apply to Studio-managed files. Files indexed
+from an external library are managed by their source.

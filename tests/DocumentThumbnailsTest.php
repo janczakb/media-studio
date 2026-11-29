@@ -8,6 +8,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Process\ExecutableFinder;
 use UseFlex\MediaStudio\DocumentThumbnails\DocumentThumbnails;
 use UseFlex\MediaStudio\DocumentThumbnails\OfficeThumbnailGenerator;
 use UseFlex\MediaStudio\DocumentThumbnails\PdfThumbnailGenerator;
@@ -172,7 +173,7 @@ final class DocumentThumbnailsTest extends TestCase
 
     public function test_real_office_fixture_produces_only_a_small_raster(): void
     {
-        $finder = new \Symfony\Component\Process\ExecutableFinder;
+        $finder = new ExecutableFinder;
         $binary = getenv('MEDIA_STUDIO_TEST_SOFFICE') ?: ($finder->find('soffice') ?? $finder->find('libreoffice') ?? '');
         $pdfBinary = $finder->find('pdftoppm') ?? '';
         if (! is_executable($binary) || ! is_executable($pdfBinary)) {

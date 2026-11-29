@@ -48,3 +48,33 @@ A client that supports both transports can start with this JSON request. `parent
 ```
 
 Slice the source using the returned `chunkBytes`, send only parts that are absent from `acceptedParts`, then complete. After a lost receipt response, check status before retrying. After a lost completion response, repeat the completion with the same session. If the session expires, start a new operation and explicitly request the source file again if the client lost it.
+
+## Replace content or duplicate a managed file
+
+These endpoints use the workspace's authenticated Studio web API. Supply the
+latest integer `revision` from the file response and a unique
+`Idempotency-Key` header (16–128 letters, digits, underscores or hyphens).
+Retry the same operation with the same key and payload. After changing the
+payload or loading a newer revision, use a new key.
+
+| POST endpoint under `/workspaces/{workspace}/entries/{entry}` | Request body | Success |
+| --- | --- | --- |
+| `/replace-file` | Multipart `file` and `revision` | `200`, updated file with the same ID and new version |
+| `/duplicate-file` | JSON `name` and `revision` | `201`, separate file in the source folder |
+
+```ts
+const response = await fetch(`${base}/workspaces/${workspace}/entries/${entry}/duplicate-file`, {
+    method: 'POST',
+    headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-TOKEN': csrfToken,
+        'Idempotency-Key': requestId,
+    },
+    body: JSON.stringify({revision: 4, name: 'Launch brief copy.pdf'}),
+});
+```
+
+Use `FormData` and let the browser set its multipart boundary for replacement.
+A stale revision or conflicting name returns `409`. Learn about version
+retention and permissions in [Library organization](/library-organization#replace-or-duplicate-a-managed-file).

@@ -1,7 +1,7 @@
 {
   "hashes": {
-    "studio.js": "8751b7c3f36fb807df7d7698111e3c7ed7bf644eeab86ce5ee06dc382e8e2ae6",
-    "workspace-emoji.js": "5180e56fd4257c3a149a42561898ecd8d9b6c10cd5e446de529a4d16c6859904"
+    "studio.js": "ce59554f7ada888320d2870dfc9814cb9db78d9d5619ac52fee0ab698c2b2a6b",
+    "workspace-emoji.js": "44148eacfdca0b62645999a83900d462800484c7155ca303c2929b779f043af5"
   },
   "main": {
     "inputs": {
@@ -8571,6 +8571,7 @@
       "src/components/layout/SidebarFolderTree.tsx": {},
       "src/components/layout/ContextSidebar.tsx": {},
       "src/components/layout/StudioShell.tsx": {},
+      "src/components/layout/PickerSidebar.tsx": {},
       "src/components/layout/layout-config.ts": {},
       "assets/workspace-personal.svg": {},
       "assets/workspace-team.svg": {},
@@ -8588,7 +8589,6 @@
       "src/components/integrations/slack/SlackDetails.tsx": {},
       "src/components/integrations/BrowserExtensionApproval.tsx": {},
       "src/components/integrations/IntegrationsPage.tsx": {},
-      "src/components/ai/AiLabelsPanel.tsx": {},
       "src/components/ai/ApiUsageChart.tsx": {},
       "src/components/ai/ApiAccessPanel.tsx": {},
       "src/components/ai/AiConnection.tsx": {},
@@ -8649,6 +8649,7 @@
       "assets/file-types/color-video.svg": {},
       "src/components/library/FileTypeIcon.tsx": {},
       "src/components/selection/useMoveDrag.ts": {},
+      "src/components/library/FileMutationDialog.tsx": {},
       "src/browse-extensions.ts": {},
       "src/shortcuts/arc-motion-tokens.ts": {},
       "src/shortcuts/ArcShortcutRecorder.tsx": {},

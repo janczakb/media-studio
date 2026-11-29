@@ -496,7 +496,8 @@ body:has(#fms-landing) #navbar :has(> .nav-tabs) { display:none; }
 .fms-landing #workflows .fms-workflow-grid a:is(:hover,:focus-visible) .fms-card-title { color:#2855ad; text-decoration-color:currentColor; }
 .fms-landing-band > .fms-landing-wrap { width:min(1140px,calc(100% - 80px)); }
 .fms-landing-band .fms-section-heading { max-width:820px; margin-bottom:50px; }
-.fms-landing-band .fms-section-heading h2 { font-weight:650; text-wrap:balance; }
+.fms-landing-band .fms-section-heading h2,
+.fms-landing :is(.fms-faq-heading, .fms-pricing-heading) h2 { font-weight:650; text-wrap:balance; }
 .fms-landing-band .fms-section-heading p { max-width:740px; margin-inline:auto; text-wrap:pretty; }
 @media (max-width:900px) {
   .fms-landing #workflows,.fms-landing-band > .fms-landing-wrap { width:calc(100% - 36px); }
@@ -550,7 +551,12 @@ body:has(#fms-landing) #navbar .fms-doc-mega a { color:#d2d2dd; }
 body:has(#fms-landing) #navbar .fms-doc-mega a:hover { color:#fff; background:#ffffff13; }
 body:has(#fms-landing) #navbar .fms-mega-icon { color:#9b9db0; }
 .fms-landing { color-scheme:dark; --ink:#f2f0f7; --muted:#a4a4af; --accent:#91b7ff; --rule:#ffffff19; color:var(--ink); background:#000; }
-.fms-landing-hero { background:#000; }
+.fms-landing-hero {
+  background:
+    radial-gradient(ellipse 68% 92% at 42% 0%, #171c31 0%, #0b0e1a 44%, transparent 100%),
+    radial-gradient(ellipse 56% 80% at 74% 4%, #10232a 0%, transparent 100%),
+    #000;
+}
 .fms-landing-badge { color:#f0f0fa!important; border-color:#adb5e45c; background:linear-gradient(105deg,#282436,#132b39); }
 .fms-landing-badge:hover { background:linear-gradient(105deg,#332c46,#1d3949); }
 .fms-landing-hero h1 { background-image:linear-gradient(105deg,#cec3ff,#fcfcff 51%,#a9d9ee); }
@@ -1275,4 +1281,230 @@ body:has(#fms-extension-landing) #navbar {
 }
 #navbar .topbar-right-container a[href="https://github.com/janczakb/media-studio"] {
   --fms-header-link-icon:url('/art/icons/Github.svg');
+}
+
+/* FAQ and pricing belong to the landing page. */
+.fms-landing :is(.fms-landing-faq, .fms-landing-pricing) {
+  scroll-margin-top: 6rem;
+  padding-block: clamp(3.5rem, 8vw, 7rem);
+}
+.fms-landing :is(.fms-faq-heading, .fms-pricing-heading) h2 {
+  margin: 0 0 .85rem;
+  font-size: clamp(2rem, 4vw, 3.5rem);
+  line-height: 1.08;
+  letter-spacing: -.045em;
+}
+.fms-landing :is(.fms-faq-heading, .fms-pricing-heading) p {
+  margin: 0;
+  color: #b7b9c5;
+  font-size: 1.06rem;
+  line-height: 1.55;
+}
+.fms-landing .fms-landing-faq {
+  display: grid;
+  grid-template-columns: minmax(13rem, .65fr) minmax(0, 1.35fr);
+  align-items: start;
+  gap: clamp(2rem, 7vw, 6rem);
+}
+.fms-landing .fms-faq-list {
+  border-top: 1px solid #fff2;
+}
+.fms-landing .fms-faq-heading h2 { font-size: clamp(2rem, 3.5vw, 3rem); }
+.fms-landing .fms-faq-list .accordion {
+  overflow: visible;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: inset 0 -1px #fff2;
+}
+.fms-landing .fms-faq-list [data-component-part="accordion-caret-right"] { display: none; }
+.fms-landing .fms-faq-list summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.15rem .25rem 1.15rem 0;
+  color: #f1f1fa;
+  background: transparent;
+  font-weight: 620;
+  line-height: 1.35;
+  list-style: none;
+  cursor: pointer;
+}
+.fms-landing .fms-faq-list summary::-webkit-details-marker { display: none; }
+.fms-landing .fms-faq-list summary::after {
+  content: '';
+  box-sizing: border-box;
+  width: .51rem;
+  height: .51rem;
+  flex: 0 0 .51rem;
+  margin-inline: .25rem;
+  border-inline-end: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  rotate: 45deg;
+  translate: 0 -.12rem;
+  color: #a6deef;
+}
+.fms-landing .fms-faq-list details[open] summary::after { rotate: 225deg; translate: 0 .1rem; }
+.fms-landing .fms-faq-list summary:hover { color: #beedf8; background: transparent; }
+.fms-landing .fms-faq-list summary p { color: inherit; font-weight: inherit; }
+.fms-landing .fms-faq-list .accordion > div { padding: 0 2rem 1.2rem 0; }
+.fms-landing .fms-faq-list p {
+  margin: 0;
+  color: #bbbcca;
+  line-height: 1.65;
+}
+.fms-landing :is(.fms-faq-list, .fms-pricing-terms) a {
+  color: #aee7f7;
+  text-decoration: underline;
+  text-underline-offset: .18em;
+}
+.fms-landing .fms-landing-pricing {
+  border-block-start: 1px solid #ffffff13;
+  background: radial-gradient(ellipse at 50% 0%, #10151e, #050608 62%, #000);
+}
+.fms-landing .fms-pricing-heading {
+  margin: 0 auto clamp(2.25rem, 5vw, 3.5rem);
+  max-width: 39rem;
+  text-align: center;
+}
+.fms-landing .fms-pricing-layout {
+  display: grid;
+  grid-template-columns: minmax(0, .94fr) minmax(0, 3fr);
+  gap: 1rem;
+}
+.fms-landing .fms-plan-personal {
+  display: flex;
+  flex-direction: column;
+  gap: .9rem;
+  min-width: 0;
+  padding: clamp(1.35rem, 2.35vw, 2rem);
+  border: 1px solid #78d8ef59;
+  border-radius: 1.6rem;
+  background: radial-gradient(ellipse at 90% -20%, #338bae96, transparent 65%), linear-gradient(155deg, #132e3d, #0b161d 78%);
+}
+.fms-landing .fms-personal-heading,
+.fms-landing .fms-commercial-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.fms-landing .fms-personal-heading h3,
+.fms-landing .fms-commercial-heading h3 {
+  margin: 0;
+  color: #f4f6fb;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+.fms-landing .fms-personal-heading img {
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: 0;
+  object-fit: contain;
+}
+.fms-landing .fms-plan-personal > p,
+.fms-landing .fms-plan > p {
+  margin: 0;
+  color: #bfc2d1;
+  font-size: .88rem;
+  line-height: 1.5;
+}
+.fms-landing .fms-pricing-layout .fms-plan-price strong {
+  display: block;
+  color: #f4f6fb;
+  font-size: clamp(2.55rem, 4.2vw, 3.65rem);
+  font-weight: 670;
+  line-height: 1;
+  letter-spacing: -.075em;
+}
+.fms-landing .fms-plan-personal .fms-plan-price strong { color: #b1efff; }
+.fms-landing .fms-plan-price span { display: block; margin-top: .5rem; color: #b9e1eb; }
+.fms-landing .fms-pricing-commercial {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid #ffffff23;
+  border-radius: 1.6rem;
+  background: #131419;
+}
+.fms-landing .fms-commercial-heading {
+  padding: 1.05rem clamp(1rem, 2vw, 1.6rem);
+  border-bottom: 1px solid #ffffff16;
+}
+.fms-landing .fms-commercial-heading p { margin: 0; color: #b5b8c6; font-size: .83rem; }
+.fms-landing .fms-pricing-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.fms-landing .fms-plan {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  min-width: 0;
+  padding: clamp(1rem, 2vw, 1.6rem);
+}
+.fms-landing .fms-plan + .fms-plan { border-inline-start: 1px solid #ffffff16; }
+.fms-landing .fms-plan h4 {
+  margin: 0;
+  color: #bfc3cf;
+  font-size: .88rem;
+  font-weight: 600;
+}
+.fms-landing .fms-plan .fms-plan-scope {
+  display: flex;
+  align-items: end;
+  min-height: 2.35em;
+  color: #f0f1f8;
+  font-size: 1.03rem;
+  font-weight: 650;
+  line-height: 1.15;
+}
+.fms-landing .fms-plan-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .65rem;
+  min-height: 2.7rem;
+  margin-top: auto;
+  padding: .5rem .75rem;
+  border: 1px solid #ffffff26;
+  border-radius: .7rem;
+  background: #ffffff07;
+  color: #f0f1f8;
+  font-size: .79rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.fms-landing .fms-plan > p:last-of-type,
+.fms-landing .fms-plan-personal > p:last-of-type { padding-bottom: .9rem; }
+.fms-landing .fms-plan-link:hover { background: #ffffff14; border-color: #ffffff4a; }
+.fms-landing .fms-plan-personal .fms-plan-link { border-color: transparent; background: #a3e8fb; color: #102b39; }
+.fms-landing .fms-plan-personal .fms-plan-link:hover { background: #c8f3ff; }
+.fms-landing :is(.fms-plan-link, .fms-faq-list summary):focus-visible { outline: 2px solid #b3eafa; outline-offset: 4px; }
+.fms-landing .fms-pricing-included {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.3rem;
+  margin: 0;
+  padding: .95rem clamp(1rem, 2vw, 1.6rem);
+  border-top: 1px solid #ffffff16;
+  list-style: none;
+  color: #cbd0df;
+  font-size: .79rem;
+}
+.fms-landing .fms-pricing-included li::before { content: "✓"; margin-inline-end: .4rem; color: #a8edfc; }
+.fms-landing .fms-pricing-terms { margin: 1.1rem auto 0; max-width: 52rem; text-align: center; color: #b5b7c5; font-size: .84rem; line-height: 1.55; }
+@media (max-width: 1020px) {
+  .fms-landing .fms-pricing-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .fms-landing .fms-landing-faq { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .fms-landing .fms-pricing-grid { grid-template-columns: minmax(0, 1fr); }
+  .fms-landing .fms-plan + .fms-plan { border-inline-start: 0; border-block-start: 1px solid #ffffff16; }
+  .fms-landing .fms-plan .fms-plan-scope { min-height: 0; }
 }

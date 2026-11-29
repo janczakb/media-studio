@@ -1,3 +1,4 @@
+import {useStudioLocalization} from '../../workspace-i18n';
 import {ShortcutSettings,type ShortcutSettingsProps} from '../../shortcuts/ShortcutSettings';
 import {TimeZoneSelect} from './TimeZoneSelect';
 import {browserTimeZone} from './TimePreferences';
@@ -33,6 +34,7 @@ type Props = {
 };
 
 export function StudioSettings({shortcuts,autoTimezone,timezone,onTimezone,browserPush, canViewWorkspaceSettings, workspace,canSources,onSourceImported, transport, portal, t, locale, languages, theme, onTheme, notifications, onLocale, onNotifications, onSaved, onClose}: Props) {
+  const {messages:copy}=useStudioLocalization();
   const titleId = useId();
   const eventLabels: Record<PushEvent, string> = {
     mentioned: t.pushMentioned, uploaded: t.pushUploaded, guest_uploaded: t.pushGuestUploaded,
@@ -148,8 +150,8 @@ export function StudioSettings({shortcuts,autoTimezone,timezone,onTimezone,brows
                   </ListBox></Select.Popover>
                 </Select></div>
               </div>
-              <div className="fms-settings-row"><div><strong>{locale==='pl'?'Automatyczna strefa czasowa':'Automatic timezone'}</strong><p>{browserTimeZone()}</p></div><Switch isSelected={autoTimezone} onChange={value=>onTimezone(value,timezone)} aria-label={locale==='pl'?'Automatyczna strefa czasowa':'Automatic timezone'}><Switch.Content><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch></div>
-              {!autoTimezone&&<div className="fms-settings-timezone"><TimeZoneSelect value={timezone} onChange={zone=>onTimezone(false,zone)} portal={selectPortal??portal} pl={locale==='pl'}/></div>}
+              <div className="fms-settings-row"><div><strong>{copy.settingsAutomaticTimezone}</strong><p>{browserTimeZone()}</p></div><Switch isSelected={autoTimezone} onChange={value=>onTimezone(value,timezone)} aria-label={copy.settingsAutomaticTimezone}><Switch.Content><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch></div>
+              {!autoTimezone&&<div className="fms-settings-timezone"><TimeZoneSelect value={timezone} onChange={zone=>onTimezone(false,zone)} portal={selectPortal??portal}/></div>}
             </div>
           </>}
           {current.id === 'notifications' && <>

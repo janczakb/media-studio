@@ -1,3 +1,4 @@
+import {useStudioLocalization} from '../../workspace-i18n';
 import {Button} from '@heroui/react';
 import {useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react';
 import {Menu09Icon} from '@hugeicons/core-free-icons';
@@ -25,6 +26,7 @@ interface Props {
 
 /** Owns geometry and disclosure. Page modules only supply content slots. */
 export function StudioShell({libraryScrollRef,scrollLibrary=false,preferenceKey,rail, panel, panelKey, panelLabel, panelWidth, picker, open, onOpenChange, closeLabel, openLabel, header, children, overlays, pickerPreviewLayer}: Props) {
+  const {messages:t}=useStudioLocalization();
   const key=preferenceKey+'.subnav';
   const read=()=>{try{return JSON.parse(localStorage.getItem(key)??'{}') as {width?:number;collapsed?:boolean};}catch{return {};}};
   const [width,setWidth]=useState(()=>Math.max(180,Math.min(400,read().width??panelWidth)));
@@ -63,7 +65,7 @@ export function StudioShell({libraryScrollRef,scrollLibrary=false,preferenceKey,
     {rail}
     {hasPanel && <>
       <Button isIconOnly variant="ghost" className="fms-navigation-dismiss" aria-label={closeLabel} excludeFromTabOrder onPress={dismiss}/>
-      <aside ref={sidebar} id={id} className="fms-sidebar" aria-label={panelLabel}>{panel}{!compact&&<div role="separator" aria-label="Navigation width" aria-orientation="vertical" aria-valuemin={180} aria-valuemax={400} aria-valuenow={width} tabIndex={0} className="fms-subnav-resize" onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();const next=Math.max(180,Math.min(400,width+(event.key==='ArrowRight'?20:-20)));setWidth(next);persist(next);}}} onPointerDown={event=>{event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);}} onPointerMove={event=>{if(!event.currentTarget.hasPointerCapture(event.pointerId))return;const rect=shell.current!.getBoundingClientRect();const next=Math.max(180,Math.min(400,event.clientX-rect.left-(rail?48:0)));setWidth(next);}} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);persist();}}/>}</aside>
+      <aside ref={sidebar} id={id} className="fms-sidebar" aria-label={panelLabel}>{panel}{!compact&&<div role="separator" aria-label={t.navigationWidth} aria-orientation="vertical" aria-valuemin={180} aria-valuemax={400} aria-valuenow={width} tabIndex={0} className="fms-subnav-resize" onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();const next=Math.max(180,Math.min(400,width+(event.key==='ArrowRight'?20:-20)));setWidth(next);persist(next);}}} onPointerDown={event=>{event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);}} onPointerMove={event=>{if(!event.currentTarget.hasPointerCapture(event.pointerId))return;const rect=shell.current!.getBoundingClientRect();const next=Math.max(180,Math.min(400,event.clientX-rect.left-(rail?48:0)));setWidth(next);}} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);persist();}}/>}</aside>
     </>}
     <main ref={scrollLibrary?libraryScrollRef:undefined} className={`fms-main${scrollLibrary?' is-library-scroll':''}`}>
       {headerContent || (disclosure && <div className="fms-panel-access">{disclosure}</div>)}

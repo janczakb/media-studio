@@ -20,7 +20,7 @@ final class ExtractTextContent
         abort_unless(config('media-studio.search.content.enabled') === true, 404);
         $workspace = app(WorkspaceAccess::class)->resolveForWorker($actor, $workspaceId, $tenant, operation: 'files.process');
         $entry = app(Entries::class)->resolve($workspace->id, $entryId);
-        $lock = Cache::store(config('media-studio.search.cache_store'))->lock('fms:content:'.hash('sha256', $workspace->id.':'.$entry->id), 420);
+        $lock = Cache::store(config('media-studio.search.cache_store') ?? config('media-studio.cache.store'))->lock((string) config('media-studio.cache.prefix', 'fms').':content:'.hash('sha256', $workspace->id.':'.$entry->id), 420);
         if (! $lock->get()) {
             return 'busy';
         }

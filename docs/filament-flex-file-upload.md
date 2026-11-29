@@ -9,6 +9,8 @@ The standard StudioMediaPicker and StudioFileUpload work with native Filament.
 Install FLEX Fields only when choosing its presentation. The optional adapter
 lives in Media Studio under Integrations\FlexFields.
 
+[Find your workspace ID](/flex-fields/setup#find-your-workspace-id) before configuring the component.
+
 ~~~php
 use Bjanczak\FilamentFlexFields\Filament\Forms\Components\FlexFileUpload;
 use UseFlex\MediaStudio\Integrations\Filament\StudioPicker;
@@ -153,3 +155,11 @@ The factory requires an installed FLEX Fields version exposing
 `FlexFileUpload::mediaStudio()` and the Studio Laravel package. The adapter
 class lives in `UseFlex\MediaStudio\Integrations\FlexFields`.
 See [shared upload options](/filament-upload-options) for the full Studio API.
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

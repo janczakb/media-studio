@@ -202,3 +202,17 @@ test('cold restoration prepares bounded expanded branches before backward naviga
  assert.ok(tree.getStats().branches<=96);
  tree.destroy();
 });
+
+test('a scoped picker tree never loads the global root or restores unrelated branches',async()=>{
+ const calls=[];
+ const tree=new FolderTreeClient('one',async(_,query)=>{calls.push(query.parent);return page(query.parent==='scope'?[folder('child')]:[]);},{scopeRoot:'scope'});
+ tree.restore([null,'outside']);
+ tree.reveal([{id:'outside',name:'Outside'},{id:'scope',name:'Approved'}],false);
+ await load(tree,tree.getSnapshot().rows);
+ assert.deepEqual(calls,['scope']);
+ assert.equal(tree.getSnapshot().root.id,'scope');
+ assert(!tree.getSnapshot().rows.some(row=>row.folder?.id==='outside'));
+ tree.reveal([{id:'outside',name:'Outside'},{id:'scope',name:'Approved'},{id:'child',name:'Child'}],false);
+ assert.deepEqual(tree.pathTo(folder('child')).map(item=>item.id),['scope','child']);
+ tree.destroy();
+});

@@ -39,8 +39,8 @@ final class MaintainTrash extends Command
             return self::SUCCESS;
         }
         // Rotate workspaces across ticks; one large tenant cannot monopolize admission.
-        $key = 'fms.trash.workspace-cursor';
-        $after = (int) Cache::get($key, 0);
+        $key = (string) config('media-studio.cache.prefix', 'fms').':trash:workspace-cursor';
+        $after = (int) Cache::store(config('media-studio.cache.store'))->get($key, 0);
         $workspaces = DB::table('fms_workspaces')->where('id', '>', $after)->whereNull('tree_operation_id')->whereNull('retirement_id')->orderBy('id')->limit(5)->get();
         foreach ($workspaces as $workspace) {
             $owner = DB::table('fms_memberships')->where('workspace_id', $workspace->id)->where('role', 'owner')->orderBy('id')->first();
@@ -65,7 +65,7 @@ final class MaintainTrash extends Command
                 report($error);
             }
         }
-        Cache::put($key, $workspaces->count() < 5 ? 0 : $workspaces->last()->id, now()->addDay());
+        Cache::store(config('media-studio.cache.store'))->put($key, $workspaces->count() < 5 ? 0 : $workspaces->last()->id, now()->addDay());
 
         return self::SUCCESS;
     }

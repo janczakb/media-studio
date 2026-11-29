@@ -19,7 +19,7 @@ final class SearchSynchronizer
         $engine = app(Meilisearch::class);
         $id = hash('sha256', (string) config('media-studio.search.meilisearch.host').'/'.$engine->index());
         // All index writers use the same shared lock. HTTP has a10-second timeout; lease60s.
-        $lock = Cache::store(config('media-studio.search.cache_store'))->lock('fms:search:'.hash('sha256', (string) config('media-studio.search.meilisearch.host').$engine->index()), 60);
+        $lock = Cache::store(config('media-studio.search.cache_store') ?? config('media-studio.cache.store'))->lock((string) config('media-studio.cache.prefix', 'fms').':search:'.hash('sha256', (string) config('media-studio.search.meilisearch.host').$engine->index()), 60);
         if (! $lock->get()) {
             return ['state' => 'busy', 'checked' => 0];
         }

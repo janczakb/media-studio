@@ -120,6 +120,11 @@ export interface EntryDetails extends Entry {
             description: string;
             tags: string[];
             sample: boolean;
+            reviewableLabels?: {
+                id: string;
+                name: string;
+                revision: number;
+            }[];
         };
         ocr?: {
             text: string;
@@ -424,6 +429,8 @@ export interface StudioTransport {
     removeMember?(workspace: string, member: string, signal: AbortSignal): Promise<{
         removed: boolean;
     }>;
+    replaceFile?(workspace: string, entry: string, revision: number, file: File, key: string, signal: AbortSignal): Promise<Entry>;
+    duplicateFile?(workspace: string, entry: string, revision: number, name: string, key: string, signal: AbortSignal): Promise<Entry>;
     optimize?(workspace: string, entry: string, revision: number, signal: AbortSignal, options?: {
         replace: boolean;
         retention: 'keep' | 'prune';
@@ -535,7 +542,22 @@ export interface StudioOptions {
     /** Exact allowed MIME types in picker mode. Folders remain navigable. */
     pickerMimeTypes?: readonly string[] | null;
     pickerInitialFolder?: string | null;
+    /** Server-validated remembered destination; must belong to the configured workspace scope. */
+    pickerInitialLocation?: {
+        workspaceId: string;
+        folderId: string | null;
+    };
+    /** Called once per resolved navigation change, including the initial destination. */
+    onPickerLocationChange?: (location: {
+        workspaceId: string;
+        folderId: string | null;
+    }) => void;
     pickerScopedFolder?: string | null;
+    /** Workspace-specific navigation roots; selecting a workspace resets its folder context. */
+    pickerWorkspaceFolders?: Record<string, {
+        initial?: string | null;
+        scope?: string | null;
+    }>;
     syncUrl?: boolean;
     browse?: BrowseExtensions;
     upload?: {
@@ -569,6 +591,7 @@ export interface StudioOptions {
     branding?: {
         logoUrl?: string;
         logoLabel?: string;
+        logoHref?: string;
     };
     pickerSelectionLimit?: number;
     pickerMultipleSelection?: boolean;

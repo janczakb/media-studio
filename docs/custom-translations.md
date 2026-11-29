@@ -135,3 +135,25 @@ key does **not** prove that every visible sentence in every integration has been
 translated. Check those surfaces when adding a language. Laravel labels and
 FLEX Fields' own labels have their own namespaces. See [Laravel translations](/laravel-translations)
 and [RTL validation](/rtl).
+
+## Customize the character creator and note editor
+
+Override `character*` and `noteEditor*` keys in the same `messages` catalog as
+the rest of Studio. For example:
+
+```tsx
+const localization = {
+  catalogs: {
+    'pl-PL': {
+      messages: {
+        characterCustomize: 'Dostosuj postać asystenta',
+        noteEditorBold: 'Pogrub tekst',
+        noteEditorSearchReplace: 'Znajdź i zamień w notatce',
+      },
+    },
+  },
+};
+```
+
+Preserve placeholders such as `{level}`, `{current}` and `{total}` when
+overriding labels that include a heading level or search result count.

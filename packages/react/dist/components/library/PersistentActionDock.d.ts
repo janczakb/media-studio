@@ -6,9 +6,10 @@ export declare function PersistentActionDock({ children, content, width, label, 
     label: string;
     enabled?: boolean;
 }): import("react/jsx-runtime").JSX.Element;
-export declare function PreviewDockOverride({ children, width, visible, closing }: {
+export declare function PreviewDockOverride({ children, width, visible, target, closing }: {
     children: ReactNode;
     width: number;
     visible: boolean;
+    target: HTMLDivElement | null;
     closing?: boolean;
-}): import("react/jsx-runtime").JSX.Element;
+}): null;

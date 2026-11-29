@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -10,7 +10,7 @@
 </head>
 <body>
 <main>
-    <header><h1>{{ $share->title }}</h1><span class="muted">Shared collection</span></header>
+    <header><h1>{{ $share->title }}</h1><span class="muted">{{ __('media-studio::pages.shared_collection') }}</span></header>
     @if (session('media-studio-share-success'))
         <p class="status" role="status">{{ session('media-studio-share-success') }}</p>
     @endif
@@ -22,33 +22,33 @@
     @endif
     @if ($locked)
         <section class="panel lock">
-            <p>This collection is password protected.</p>
+            <p>{{ __('media-studio::pages.password_protected') }}</p>
             <form method="post" action="{{ route('media-studio.shared.unlock', ['token' => $token]) }}">
                 @csrf
-                <label>Password<input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
-                <button type="submit">Open collection</button>
+                <label>{{ __('media-studio::pages.password') }}<input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
+                <button type="submit">{{ __('media-studio::pages.open_collection') }}</button>
             </form>
         </section>
     @else
-        <nav class="actions" aria-label="Collection navigation"><a href="{{ $collectionUrl }}">Collection</a></nav>
+        <nav class="actions" aria-label="{{ __('media-studio::pages.collection_navigation') }}"><a href="{{ $collectionUrl }}">{{ __('media-studio::pages.collection') }}</a></nav>
         @if ($share->allow_upload)
             <form class="panel upload" method="post" enctype="multipart/form-data" action="{{ route('media-studio.shared.upload', ['token' => $token]) }}">
                 @csrf
                 <input type="hidden" name="uploadKey" value="{{ (string) \Illuminate\Support\Str::ulid() }}">
                 @if ($parent)<input type="hidden" name="parent" value="{{ $parent }}">@endif
-                <label>Choose a file<input type="file" name="file" required></label>
-                <button type="submit">Upload file</button>
+                <label>{{ __('media-studio::pages.choose_file') }}<input type="file" name="file" required></label>
+                <button type="submit">{{ __('media-studio::pages.upload_file') }}</button>
             </form>
         @endif
         @if ($share->allow_download && $share->allow_archive)
             <div class="actions">
-                <a href="{{ route('media-studio.shared.archive', ['token' => $token]) }}">Download collection</a>
-                @if ($parent)<a href="{{ route('media-studio.shared.archive', ['token' => $token, 'parent' => $parent]) }}">Download this folder</a>@endif
+                <a href="{{ route('media-studio.shared.archive', ['token' => $token]) }}">{{ __('media-studio::pages.download_collection') }}</a>
+                @if ($parent)<a href="{{ route('media-studio.shared.archive', ['token' => $token, 'parent' => $parent]) }}">{{ __('media-studio::pages.download_folder') }}</a>@endif
                 @if (config('media-studio.downloads.background_enabled', false))
                     <form method="post" action="{{ route('media-studio.shared.archive-create', ['token' => $token]) }}">
                         @csrf
                         @if ($parent)<input type="hidden" name="parent" value="{{ $parent }}">@endif
-                        <button type="submit">Prepare {{ $parent ? 'folder' : 'collection' }} archive</button>
+                        <button type="submit">{{ __($parent ? 'media-studio::pages.prepare_folder_archive' : 'media-studio::pages.prepare_collection_archive') }}</button>
                     </form>
                 @endif
             </div>
@@ -57,7 +57,7 @@
             @foreach ($page['items'] as $item)
                 <article>
                     @if ($item['kind'] === 'folder')
-                        <a class="folder" href="{{ $collectionUrl.'?'.http_build_query(['parent' => $item['id']]) }}">Folder · {{ $item['name'] }}</a>
+                        <a class="folder" href="{{ $collectionUrl.'?'.http_build_query(['parent' => $item['id']]) }}">{{ __('media-studio::pages.folder_name', ['name' => $item['name']]) }}</a>
                     @else
                         @if ($item['thumbnailUrl'])
                             @if ($item['previewUrl'])<a href="{{ $item['previewUrl'] }}">@endif
@@ -66,28 +66,28 @@
                         @endif
                         <h2>{{ $item['name'] }}</h2>
                         <div class="file-links">
-                            @if ($item['previewUrl'])<a href="{{ $item['previewUrl'] }}">Open preview</a>@endif
-                            @if ($item['downloadUrl'])<a href="{{ $item['downloadUrl'] }}" download>Download</a>@endif
+                            @if ($item['previewUrl'])<a href="{{ $item['previewUrl'] }}">{{ __('media-studio::pages.open_preview') }}</a>@endif
+                            @if ($item['downloadUrl'])<a href="{{ $item['downloadUrl'] }}" download>{{ __('media-studio::pages.download') }}</a>@endif
                         </div>
                     @endif
                     @if ($mayCopy && $copyWorkspaces !== [] && $item['kind'] === 'file' && $item['editable'] && $item['downloadUrl'])
-                        <details><summary>Copy to Studio</summary>
+                        <details><summary>{{ __('media-studio::pages.copy_to_studio') }}</summary>
                             <form method="post" action="{{ route('media-studio.shared.copy', ['token' => $token, 'entry' => $item['id']]) }}">
                                 @csrf
-                                <label>Destination workspace <select name="workspace" required>
+                                <label>{{ __('media-studio::pages.destination_workspace') }} <select name="workspace" required>
                                     @foreach ($copyWorkspaces as $destination)<option value="{{ $destination['id'] }}">{{ $destination['name'] }}</option>@endforeach
                                 </select></label>
-                                <button type="submit">Copy file</button>
+                                <button type="submit">{{ __('media-studio::pages.copy_file') }}</button>
                             </form>
                         </details>
                     @endif
                     @if ($mayRename && $item['editable'])
-                        <details><summary>Rename</summary>
+                        <details><summary>{{ __('media-studio::pages.rename') }}</summary>
                             <form method="post" action="{{ route('media-studio.shared.rename', ['token' => $token, 'entry' => $item['id']]) }}">
                                 @csrf
                                 <input type="hidden" name="revision" value="{{ $item['revision'] }}">
-                                <input aria-label="Name" name="name" required maxlength="191" value="{{ $item['name'] }}">
-                                <button type="submit">Save name</button>
+                                <input aria-label="{{ __('media-studio::pages.name') }}" name="name" required maxlength="191" value="{{ $item['name'] }}">
+                                <button type="submit">{{ __('media-studio::pages.save_name') }}</button>
                             </form>
                         </details>
                     @endif
@@ -95,21 +95,21 @@
             @endforeach
         </div>
         @if ($share->recipient_permission !== null)
-            <section class="panel"><h2>Shared collection comments</h2>
+            <section class="panel"><h2>{{ __('media-studio::pages.shared_comments') }}</h2>
                 @foreach ($guestComments as $comment)<p>{{ $comment->body }}</p>@endforeach
                 @if ($mayComment)
                     <form method="post" action="{{ route('media-studio.shared.comment', ['token' => $token]) }}">
                         @csrf
-                        <label>Comment <input name="body" required maxlength="2000"></label>
-                        <button type="submit">Post comment</button>
+                        <label>{{ __('media-studio::pages.comment') }} <input name="body" required maxlength="2000"></label>
+                        <button type="submit">{{ __('media-studio::pages.post_comment') }}</button>
                     </form>
                 @endif
             </section>
         @endif
-        @if ($page['items'] === [])<p class="muted empty">No available files on this page.</p>@endif
-        <nav class="pager" aria-label="Collection pages">
-            @foreach (['previousCursor' => 'Previous', 'nextCursor' => 'Next'] as $key => $label)
-                @if ($page[$key])<a href="{{ $collectionUrl.'?'.http_build_query(['parent' => $parent, 'cursor' => $page[$key]]) }}">{{ $label }}</a>@endif
+        @if ($page['items'] === [])<p class="muted empty">{{ __('media-studio::pages.no_files') }}</p>@endif
+        <nav class="pager" aria-label="{{ __('media-studio::pages.collection_pages') }}">
+            @foreach (['previousCursor' => 'media-studio::pages.previous', 'nextCursor' => 'media-studio::pages.next'] as $key => $label)
+                @if ($page[$key])<a href="{{ $collectionUrl.'?'.http_build_query(['parent' => $parent, 'cursor' => $page[$key]]) }}">{{ __($label) }}</a>@endif
             @endforeach
         </nav>
     @endif

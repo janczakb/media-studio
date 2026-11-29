@@ -25,18 +25,75 @@ use Livewire\Component;
 use Livewire\Livewire;
 use Livewire\LivewireServiceProvider;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use UseFlex\MediaStudio\Integrations\Filament\StudioFileUpload;
 use UseFlex\MediaStudio\Integrations\Filament\StudioMediaDisplay;
 use UseFlex\MediaStudio\Integrations\Filament\StudioMediaPicker;
 use UseFlex\MediaStudio\Integrations\Filament\StudioPicker;
 use UseFlex\MediaStudio\Integrations\Filament\StudioReference;
 use UseFlex\MediaStudio\Integrations\Filament\StudioReferenceSelection;
+use UseFlex\MediaStudio\Integrations\Filament\StudioWorkspaceScope;
 use UseFlex\MediaStudio\Integrations\FlexFields\StudioFileUpload as StudioFlexFileUpload;
 use UseFlex\MediaStudio\Library\MediaReferences;
 use UseFlex\MediaStudio\Tests\TestCase;
 
 final class StudioFlexUploadTest extends TestCase
 {
+    public function test_picker_restores_workspace_and_folder_independently_and_opt_out_is_explicit(): void
+    {
+        $workspaces = [$this->workspace(), $this->workspace()];
+        $child = $this->postJson($this->url($workspaces[1], 'folders'), ['name' => 'Last location'])->assertCreated()->json('id');
+        $component = Livewire::test(StudioMultiWorkspaceFixture::class, ['workspaces' => $workspaces, 'folders' => [], 'mode' => 'picker']);
+        $component->call('mountAction', 'pickStudioMedia', [], ['schemaComponent' => 'form.files']);
+        $field = $component->instance()->getMountedAction()->getSchema(Schema::make($component->instance()))->getComponents()[0];
+        $this->assertArrayNotHasKey('pickerRememberLocation', $field->getStudioOptions());
+        $field->rememberLocation(key: 'navigation-test');
+        $field->rememberStudioLocation(['workspaceId' => $workspaces[1], 'folderId' => $child]);
+        $this->assertSame(['workspaceId' => $workspaces[1], 'folderId' => $child], $field->getStudioOptions()['pickerInitialLocation']);
+        $field->rememberLocation(folder: false, key: 'navigation-test');
+        $this->assertSame(['workspaceId' => $workspaces[1], 'folderId' => null], $field->getStudioOptions()['pickerInitialLocation']);
+        $field->rememberLocation(workspace: false, key: 'navigation-test');
+        $this->assertSame(['workspaceId' => $workspaces[0], 'folderId' => null], $field->getStudioOptions()['pickerInitialLocation']);
+        $field->rememberLocation(false, false);
+        $this->assertArrayNotHasKey('pickerRememberLocation', $field->getStudioOptions());
+    }
+
+    public function test_multiple_workspaces_share_selection_and_keep_per_workspace_folder_scopes(): void
+    {
+        $this->withoutExceptionHandling();
+        $workspaces = [$this->workspace(), $this->workspace()];
+        $folders = [];
+        $selected = [];
+        foreach ($workspaces as $index => $workspace) {
+            $folder = $this->postJson($this->url($workspace, 'folders'), ['name' => 'Approved '.$index])->assertCreated()->json('id');
+            $folders[$workspace] = ['initial' => $folder, 'scope' => $folder];
+            $file = $this->withHeader('Idempotency-Key', hash('sha256', 'multi-picker-'.$index))->postJson($this->url($workspace, 'uploads'), [
+                'parent' => $folder, 'file' => UploadedFile::fake()->image('workspace-'.$index.'.png'),
+            ])->assertCreated()->json();
+            $selected[] = ['assetId' => $file['id'], 'versionId' => $file['versionId'], 'workspaceId' => $workspace];
+        }
+        foreach (['picker', 'native', 'flex'] as $mode) {
+            $component = Livewire::test(StudioMultiWorkspaceFixture::class, compact('workspaces', 'folders', 'mode'));
+            $action = $mode === 'picker' ? 'pickStudioMedia' : 'selectStudioFile';
+            $key = $mode === 'picker' ? 'references' : 'reference';
+            $component->call('mountAction', $action, [], ['schemaComponent' => 'form.files']);
+            $options = $component->instance()->getMountedAction()->getSchema(Schema::make($component->instance()))->getComponents()[0]->getStudioOptions();
+            $this->assertSame($workspaces, $options['workspaceIds']);
+            $this->assertSame('workspaces', $options['layout']['picker']);
+            $this->assertSame($mode !== 'picker', $options['upload']['enabled']);
+            $this->assertFalse($options['upload']['allowFolders']);
+            $this->assertSame($folders, $options['pickerWorkspaceFolders']);
+            $component->set('mountedActions.0.data.'.$key, $selected)->call('callMountedAction')->assertStatus(200)->assertHasNoErrors()
+                ->call('save')->assertHasNoErrors();
+            $this->assertSame(array_map(StudioReference::key(...), $selected), $component->get('saved'), $mode.' '.json_encode($component->get('data')));
+            $component->call('save')->assertHasNoErrors();
+        }
+        $forged = $selected;
+        $forged[0]['workspaceId'] = $workspaces[1];
+        $this->expectException(HttpException::class);
+        StudioWorkspaceScope::resolve($workspaces, $forged);
+    }
+
     public function test_source_controls_share_the_native_flex_button_and_upload_comes_first(): void
     {
         $workspace = $this->workspace();
@@ -360,6 +417,55 @@ final class StudioFlexUploadFixture extends Component implements HasActions, Has
         }
 
         return $schema->statePath('data')->components([$field]);
+    }
+
+    public function save(): void
+    {
+        $this->saved = $this->form->getState()['files'] ?? [];
+    }
+
+    public function render(): string
+    {
+        return '<div>{{ $this->form }}<x-filament-actions::modals /></div>';
+    }
+}
+
+final class StudioMultiWorkspaceFixture extends Component implements HasActions, HasSchemas
+{
+    use InteractsWithActions;
+    use InteractsWithSchemas;
+
+    #[Locked]
+    public array $workspaces = [];
+
+    #[Locked]
+    public array $folders = [];
+
+    #[Locked]
+    public string $mode = 'picker';
+
+    public array $data = [];
+
+    public array $saved = [];
+
+    public function mount(array $workspaces, array $folders, string $mode): void
+    {
+        $this->workspaces = $workspaces;
+        $this->folders = $folders;
+        $this->mode = $mode;
+        $this->form->fill(['files' => []]);
+    }
+
+    public function form(Schema $schema): Schema
+    {
+        if ($this->mode === 'picker') {
+            $field = StudioMediaPicker::make('files')->studio($this->workspaces, '/studio.js')->multiple()->maxFiles(4)->acceptedFileTypes(['image/png']);
+        } else {
+            $type = $this->mode === 'flex' ? StudioFlexFileUpload::class : StudioFileUpload::class;
+            $field = $type::make('files')->studio($this->workspaces, '/studio.js', uploadFolder: $this->folders[$this->workspaces[0]]['scope'], acceptedMimeTypes: ['image/png'])->allowPickerUpload()->multiple()->maxFiles(4);
+        }
+
+        return $schema->statePath('data')->components([$field->pickerLayout('workspaces')->studioWorkspaceFolders($this->folders)]);
     }
 
     public function save(): void

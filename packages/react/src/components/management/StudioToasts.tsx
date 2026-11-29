@@ -32,6 +32,7 @@ export function useInboxToasts(
   const managementMessages=useManagementMessages();
   const currentMessages=useRef(managementMessages);currentMessages.current=managementMessages;
   const [badge,setBadge]=useState<{workspace:string|undefined;count:number}>({workspace,count:0});
+  const badgeRevision = useRef(0);
   const currentLocale = useRef(locale);
   currentLocale.current = locale;
 
@@ -49,8 +50,9 @@ export function useInboxToasts(
       if (pending || document.hidden || controller.signal.aborted) return;
       pending = true;
       try {
+        const revision = badgeRevision.current;
         const page = await fetchInbox();const {items}=page;
-        if(!controller.signal.aborted)setBadge({workspace,count:page.unreadCount??Math.min(10,items.filter(item=>item.readAt===null).length)});
+        if(!controller.signal.aborted&&revision===badgeRevision.current)setBadge({workspace,count:page.unreadCount??Math.min(10,items.filter(item=>item.readAt===null).length)});
         if (controller.signal.aborted) return;
         if (previousPage) {
           const previous = previousPage;
@@ -88,5 +90,5 @@ export function useInboxToasts(
       for (const key of toastKeys) queue.close(key);
     };
   }, [list, workspace, queue]);
-  return {unread:badge.workspace===workspace?badge.count:0,setUnread:(count:number)=>setBadge({workspace,count})};
+  return {unread:badge.workspace===workspace?badge.count:0,setUnread:(count:number)=>{badgeRevision.current++;setBadge({workspace,count});}};
 }

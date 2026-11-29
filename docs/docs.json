@@ -220,6 +220,7 @@
             "pages": [
               "filament",
               "filament-setup",
+              "filament-panel-navigation",
               "filament-configuration",
               "filament-permissions",
               "filament-tenancy"
@@ -231,6 +232,7 @@
               "filament-media-picker",
               "filament-studio-file-upload",
               "filament-picker-field",
+              "filament-picker-navigation",
               "filament-upload-options",
               "filament-media-references"
             ]

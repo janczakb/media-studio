@@ -16,7 +16,32 @@ Use your licensed package distribution or the application's configured Composer 
 
 ## Prepare an authorized workspace
 
-Resolve the workspace ID from the current server-side tenant or host record. For a create form, use a resolver that works before the record exists. The selected workspace must allow the current user to view the library. New uploads additionally require upload permission. See [permissions](/filament-permissions) and [tenant integration](/filament-tenancy).
+### Find your workspace ID
+
+Open Media Studio in your own application and select a workspace, such as **Media library**. If you can manage that workspace, open **Account menu → Workspaces · Settings → General** and copy the **Workspace ID**. You can also copy the value of `fmsWorkspace` from a workspace URL.
+
+```text
+https://app.example.com/admin/media-studio?fmsWorkspace=01ARZ3NDEKTSV4RRFFQ69G5FAV&fmsFolder=01ARZ3NDEKTSV4RRFFQ69G5FAW
+```
+
+Here the workspace ID is `01ARZ3NDEKTSV4RRFFQ69G5FAV`. If you need a fixed upload destination or browse scope, open that folder and copy its separate `fmsFolder` value. Use the IDs from your own installation.
+
+With URL synchronization disabled, sign in to your application and request `GET /media-studio/api/v1/workspaces`. Find the workspace by name and copy its `items[].id`. Use your configured prefix or the [tenant-aware API base](/filament-tenancy) where applicable.
+
+### Pass the ID to the field
+
+For a fixed workspace, set `STUDIO_WORKSPACE_ID` to the copied value in your application's `.env` and read it through Laravel configuration.
+
+```php
+// config/studio-integration.php
+return [
+    'workspace_id' => env('STUDIO_WORKSPACE_ID'),
+];
+```
+
+Use `workspace: config('studio-integration.workspace_id')`, as in the example below. When the workspace depends on the current Filament tenant, pass a closure that resolves the workspace from your application's server-side tenant mapping. For create forms, use a resolver that works before the record exists.
+
+The current user needs workspace access to choose files and Studio upload permission to add new files. See [permissions](/filament-permissions).
 
 ## Serve the Studio assets
 
@@ -29,7 +54,7 @@ use Bjanczak\FilamentFlexFields\Filament\Forms\Components\FlexFileUpload;
 
 FlexFileUpload::mediaStudio('documents')
     ->studio(
-        workspace: $workspaceId,
+        workspace: config('studio-integration.workspace_id'),
         moduleUrl: '/studio-assets/studio.js',
         stylesheetUrl: '/studio-assets/studio.css',
         acceptedMimeTypes: ['application/pdf'],

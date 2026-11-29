@@ -7,6 +7,7 @@ namespace UseFlex\MediaStudio\Tests;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -32,6 +33,48 @@ final class FileOperationsTest extends TestCase
         $this->assertDatabaseCount('fms_asset_versions', 1);
         $this->patchJson($url, ['revision' => 2, 'metadata' => ['script' => 'Unknown key']])->assertUnprocessable();
         $this->patchJson($url, ['revision' => 2, 'name' => '../invalid'])->assertUnprocessable();
+    }
+
+    public function test_replacement_preserves_identity_and_pinned_original_and_is_idempotent(): void
+    {
+        $workspace = $this->workspace();
+        $original = $this->file($workspace);
+        $url = $this->url($workspace, 'entries/'.$original['id']);
+        $replace = fn (string $key, string $body) => $this->withHeader('Idempotency-Key', $key)
+            ->postJson($url.'/replace-file', ['revision' => 1, 'file' => UploadedFile::fake()->createWithContent('new.txt', $body)]);
+        $first = $replace('replace-entry-key-first', 'New project brief')->assertOk()
+            ->assertJsonPath('id', $original['id'])->assertJsonPath('name', 'brief.txt')->assertJsonPath('revision', 2)->json();
+        self::assertNotSame($original['versionId'], $first['versionId']);
+        $replace('replace-entry-key-first', 'New project brief')->assertOk()->assertJsonPath('versionId', $first['versionId']);
+        $replace('replace-entry-key-first', 'Changed body')->assertConflict();
+        $replace('replace-entry-key-stale', 'Newer but stale')->assertConflict();
+        $this->assertDatabaseCount('fms_entries', 1);
+        $this->assertDatabaseCount('fms_asset_versions', 2);
+        $this->get($url.'/versions/'.$original['versionId'].'/content')->assertOk()->assertStreamedContent('Original project brief');
+        $this->get($url.'/content')->assertOk()->assertStreamedContent('New project brief');
+        self::assertCount(2, Storage::disk('studio-test')->allFiles());
+    }
+
+    public function test_duplicate_enforces_download_permission_revision_and_idempotency(): void
+    {
+        $workspace = $this->workspace();
+        $original = $this->file($workspace);
+        $url = $this->url($workspace, 'entries/'.$original['id']);
+        $copy = fn (string $key, int $revision, string $name = 'Brief copy.txt') => $this->withHeader('Idempotency-Key', $key)
+            ->postJson($url.'/duplicate-file', ['revision' => $revision, 'name' => $name]);
+        Gate::define('studio.files.download', fn (): bool => false);
+        $copy('duplicate-entry-file', 1)->assertForbidden();
+        Gate::define('studio.files.download', fn (): bool => true);
+        $copy('duplicate-entry-file', 2)->assertConflict();
+        $copy('duplicate-entry-file', 1, 'mismatch.png')->assertUnprocessable();
+        $first = $copy('duplicate-entry-file', 1)->assertCreated()->assertJsonPath('name', 'Brief copy.txt')->json();
+        self::assertNotSame($original['id'], $first['id']);
+        self::assertNotSame($original['versionId'], $first['versionId']);
+        $copy('duplicate-entry-file', 1)->assertCreated()->assertJsonPath('id', $first['id']);
+        $copy('duplicate-entry-file', 1, 'Different name.txt')->assertConflict();
+        $this->assertDatabaseCount('fms_entries', 2);
+        $this->assertDatabaseCount('fms_asset_versions', 2);
+        $this->get($this->url($workspace, 'entries/'.$first['id'].'/content'))->assertOk()->assertStreamedContent('Original project brief');
     }
 
     public function test_drawing_is_bound_to_the_image_version_and_survives_metadata_edits(): void

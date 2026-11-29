@@ -27,8 +27,8 @@ final class FfmpegTrimProcessor implements VideoTrimProcessor
             $ffmpeg = $this->binary('ffmpeg');
             $probe = $this->binary('ffprobe');
 
-            return (bool) Cache::store(config('media-studio.video_editing.cache_store'))->remember(
-                'fms.video-capabilities.'.hash('sha256', php_uname('n').$ffmpeg.$probe.filemtime($ffmpeg).filemtime($probe)),
+            return (bool) Cache::store(config('media-studio.video_editing.cache_store') ?? config('media-studio.cache.store'))->remember(
+                (string) config('media-studio.cache.prefix', 'fms').':video-capabilities:'.hash('sha256', php_uname('n').$ffmpeg.$probe.filemtime($ffmpeg).filemtime($probe)),
                 300,
                 function () use ($ffmpeg, $probe): bool {
                     $processes = app(ProcessExecutor::class);

@@ -340,8 +340,9 @@ function createHttpTransport(options) {
       }
     };
   }
-  async function request(path2, signal, body, method) {
+  async function request(path2, signal, body, method, idempotencyKey) {
     const headers = new Headers({ Accept: "application/json" });
+    if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
     if (typeof body === "string") headers.set("Content-Type", "application/json");
     if ((body !== void 0 || method !== void 0) && options.csrfToken) headers.set("X-CSRF-TOKEN", options.csrfToken());
     const response = await fetch(base + path2, { signal, headers, credentials: options.credentials ?? "same-origin", method: method ?? (body === void 0 ? "GET" : "POST"), ...body === void 0 ? {} : { body } });
@@ -538,6 +539,19 @@ function createHttpTransport(options) {
       if (!response.ok) throw new StudioHttpError(response.status, data && typeof data === "object" && "message" in data && typeof data.message === "string" ? data.message : "Upload failed.");
       return data;
     },
+    replaceFile: (workspace, entry, revision, file, key, signal) => {
+      const body = new FormData();
+      body.append("file", file);
+      body.append("revision", String(revision));
+      return request(path(workspace, `entries/${encodeURIComponent(entry)}/replace-file`), signal, body, "POST", key);
+    },
+    duplicateFile: (workspace, entry, revision, name, key, signal) => request(
+      path(workspace, `entries/${encodeURIComponent(entry)}/duplicate-file`),
+      signal,
+      JSON.stringify({ revision, name }),
+      "POST",
+      key
+    ),
     archiveUrl: (workspace, entries) => {
       const params = new URLSearchParams();
       entries.forEach((id, index) => params.set(`entries[${index}]`, id));

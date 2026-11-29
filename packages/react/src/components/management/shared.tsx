@@ -54,8 +54,8 @@ export function ManagementSelect({label,value,options,onChange,portal}:{label:st
     <Select.Popover UNSTABLE_portalContainer={portal}><ListBox>{options.map(([id,text])=><ListBox.Item id={id} key={id} textValue={text}><Label>{text}</Label><ListBox.ItemIndicator/></ListBox.Item>)}</ListBox></Select.Popover>
   </Select>;
 }
-export function PageFrame({title,hint,actions,children}:{title:string;hint:string;actions?:ReactNode;children:ReactNode}) {
-  return <section className="fms-management"><header className="fms-management-heading"><div><h1>{title}</h1><p>{hint}</p></div><div className="fms-management-actions">{actions}</div></header>{children}</section>;
+export function PageFrame({title,hint,actions,children,className}:{title:string;hint:string;actions?:ReactNode;children:ReactNode;className?:string}) {
+  return <section className={className?`fms-management ${className}`:'fms-management'}><header className="fms-management-heading"><div><h1>{title}</h1><p>{hint}</p></div><div className="fms-management-actions">{actions}</div></header>{children}</section>;
 }
 export function ListState({pending,error,empty,available,retry,t,kind='files'}:{kind?:TableEmptyKind;pending:boolean;error:string;empty:string;available:boolean;retry:()=>void;t:ManagementMessages}) {
   return <div className="fms-management-state" role={error?'alert':'status'}>{pending?<><Spinner size="sm"/><span>{t.loading}</span></>:error?<><span>{error}</span><Button size="sm" variant="tertiary" onPress={retry}>{t.retry}</Button></>:<TableEmptyState kind={kind} label={available?empty:t.unavailable}/>}</div>;
@@ -63,13 +63,13 @@ export function ListState({pending,error,empty,available,retry,t,kind='files'}:{
 export function CursorFooter({previous,next,busy,onPage,refresh,t,pageNumber=1}:{previous?:string|null;next:string|null;busy:boolean;onPage:(cursor:string)=>void;refresh:()=>void;t:ManagementMessages;pageNumber?:number}) {
   return <footer className="fms-management-footer"><Button variant="ghost" size="sm" isIconOnly aria-label={t.refresh} isDisabled={busy} onPress={refresh}><Icon icon={RefreshIcon} size={18}/></Button><span/><Pagination aria-label={t.previous+' / '+t.next}><Pagination.Content><Pagination.Item><Pagination.Previous isDisabled={!previous||busy} onPress={()=>{if(previous)onPage(previous);}}><Pagination.PreviousIcon/><span>{t.previous}</span></Pagination.Previous></Pagination.Item><Pagination.Item><Pagination.Link isActive>{pageNumber}</Pagination.Link></Pagination.Item><Pagination.Item><Pagination.Next isDisabled={!next||busy} onPress={()=>{if(next)onPage(next);}}><span>{t.next}</span><Pagination.NextIcon/></Pagination.Next></Pagination.Item></Pagination.Content></Pagination></footer>;
 }
-export function VirtualRows<T>({items,getKey,render,identity,onVisible,rowHeight=80}:{items:T[];getKey:(item:T)=>string;render:(item:T)=>ReactNode;identity:string;onVisible?:(items:T[])=>void;rowHeight?:number}) {
+export function VirtualRows<T>({items,getKey,render,identity,onVisible,rowHeight=80,measureRows=false}:{items:T[];getKey:(item:T)=>string;render:(item:T)=>ReactNode;identity:string;onVisible?:(items:T[])=>void;rowHeight?:number;measureRows?:boolean}) {
   const element=useRef<HTMLDivElement>(null);
   const rows=useVirtualizer({count:items.length,getScrollElement:()=>element.current,estimateSize:()=>rowHeight,overscan:4,getItemKey:index=>getKey(items[index]!)});
   const callback=useRef(onVisible);callback.current=onVisible;const first=rows.range?.startIndex??0,last=rows.range?.endIndex??0;
   useEffect(()=>{const timer=setTimeout(()=>callback.current?.(items.slice(first,last+1)),300);return()=>clearTimeout(timer);},[first,last,items]);
   useEffect(()=>{if(element.current)element.current.scrollTop=0;},[identity]);
-  return <div className="fms-management-list" ref={element} role="list" tabIndex={0}><div style={{height:rows.getTotalSize(),position:'relative'}}>{rows.getVirtualItems().map(row=><div role="listitem" key={row.key} className="fms-management-row" style={{position:'absolute',insetInline:0,top:0,transform:`translateY(${row.start}px)`,height:row.size}}>{render(items[row.index]!)}</div>)}</div></div>;
+  return <div className="fms-management-list" ref={element} role="list" tabIndex={0}><div style={{height:rows.getTotalSize(),position:'relative'}}>{rows.getVirtualItems().map(row=><div role="listitem" data-index={row.index} ref={measureRows?rows.measureElement:undefined} key={row.key} className="fms-management-row" style={{position:'absolute',insetInline:0,top:0,transform:`translateY(${row.start}px)`,height:measureRows?undefined:row.size}}>{render(items[row.index]!)}</div>)}</div></div>;
 }
 export function ConfirmDialog({portal,title,hint,confirm,busy,error,onConfirm,onClose,t,danger=false}:{portal:HTMLElement;title:string;hint:string;confirm:string;busy:boolean;error:string;onConfirm:()=>void;onClose:()=>void;t:ManagementMessages;danger?:boolean}) {
   const titleId=useId();

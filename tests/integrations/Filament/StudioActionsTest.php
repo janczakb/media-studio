@@ -12,7 +12,9 @@ use Filament\Actions\Contracts\HasActions;
 use Filament\Facades\Filament;
 use Filament\FilamentServiceProvider;
 use Filament\Forms\FormsServiceProvider;
+use Filament\Http\Middleware\Authenticate;
 use Filament\Panel;
+use Filament\PanelRegistry;
 use Filament\Schemas\Concerns\InteractsWithSchemas;
 use Filament\Schemas\Contracts\HasSchemas;
 use Filament\Schemas\SchemasServiceProvider;
@@ -27,6 +29,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -45,6 +49,8 @@ use UseFlex\MediaStudio\Integrations\Filament\Actions\RestoreBulkAction;
 use UseFlex\MediaStudio\Integrations\Filament\Actions\SelectFileAction;
 use UseFlex\MediaStudio\Integrations\Filament\Actions\TrashAction;
 use UseFlex\MediaStudio\Integrations\Filament\Actions\TrashBulkAction;
+use UseFlex\MediaStudio\Integrations\Filament\StudioNavigationPlugin;
+use UseFlex\MediaStudio\Integrations\Filament\StudioPanelPlugin;
 use UseFlex\MediaStudio\Tests\TestCase;
 
 final class StudioActionsTest extends TestCase
@@ -61,6 +67,50 @@ final class StudioActionsTest extends TestCase
         return $this->withHeader('Idempotency-Key', 'native-actions-'.bin2hex(random_bytes(8)))
             ->postJson($this->url($workspace, 'uploads'), ['file' => UploadedFile::fake()->createWithContent('notes.txt', 'Studio original')])
             ->assertCreated()->json();
+    }
+
+    public function test_navigation_plugin_registers_the_configured_link_and_cutout_icon(): void
+    {
+        $panel = Panel::make()->id('studio-navigation');
+        StudioNavigationPlugin::make(
+            url: fn () => '/admin/library',
+            group: 'Content',
+            sort: 30,
+            active: fn () => true,
+        )->register($panel);
+
+        [$item] = $panel->getNavigationItems();
+        $this->assertSame('/admin/library', $item->getUrl());
+        $this->assertSame('Content', $item->getGroup());
+        $this->assertSame(30, $item->getSort());
+        $this->assertTrue($item->isActive());
+        $this->assertStringContainsString('fill="currentColor" fill-rule="evenodd"', $item->getIcon()->toHtml());
+    }
+
+    public function test_panel_plugin_registers_the_page_and_uses_the_same_policy_as_navigation(): void
+    {
+        config()->set('app.env', 'local');
+        $panel = Panel::make()->id('studio-admin')->path('admin')
+            ->middleware(['web'])->authMiddleware([Authenticate::class])
+            ->plugin(StudioPanelPlugin::make(logoUrl: fn (Panel $panel) => $panel->getUrl()));
+        app(PanelRegistry::class)->register($panel);
+        Route::name('filament.studio-admin.')->prefix('admin')
+            ->middleware([...$panel->getMiddleware(), ...$panel->getAuthMiddleware()])
+            ->group(function () use ($panel): void {
+                foreach ($panel->getAuthenticatedTenantRoutes() as $routes) {
+                    $routes($panel);
+                }
+            });
+        app('router')->getRoutes()->refreshNameLookups();
+
+        $this->get('/admin/media-studio')->assertOk()->assertSee('mountMediaStudio', false);
+        [$item] = $panel->getNavigationItems();
+        self::assertStringEndsWith('/admin/media-studio', $item->getUrl());
+        self::assertTrue($item->isVisible());
+
+        Gate::define('studio.view', fn () => false);
+        $this->get('/admin/media-studio')->assertForbidden();
+        self::assertFalse($item->isVisible());
     }
 
     public function test_native_actions_create_rename_move_trash_restore_and_download(): void

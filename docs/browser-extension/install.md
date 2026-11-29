@@ -52,10 +52,10 @@ Studio also requires write access to the destination workspace. Install the pack
 
 | Browser | Download | Installation |
 | --- | --- | --- |
-| Chrome 120+ / Edge | [Download ZIP](https://github.com/janczakb/media-studio/releases/download/v0.1.0/flex-capture-chrome.zip) | Extract, open `chrome://extensions` or `edge://extensions`, enable Developer mode and load the extracted folder. |
-| Firefox 140+ | [Download ZIP](https://github.com/janczakb/media-studio/releases/download/v0.1.0/flex-capture-firefox.zip) | Extract, open `about:debugging#/runtime/this-firefox`, choose Load Temporary Add-on and select `manifest.json`. |
+| Chrome 120+ / Edge | [Download ZIP](https://github.com/janczakb/media-studio/releases/download/v0.2.0/flex-capture-chrome.zip) | Extract, open `chrome://extensions` or `edge://extensions`, enable Developer mode and load the extracted folder. |
+| Firefox 140+ | [Download ZIP](https://github.com/janczakb/media-studio/releases/download/v0.2.0/flex-capture-firefox.zip) | Extract, open `about:debugging#/runtime/this-firefox`, choose Load Temporary Add-on and select `manifest.json`. |
 
-[SHA-256 checksums](https://github.com/janczakb/media-studio/releases/download/v0.1.0/SHA256SUMS.txt) are provided alongside the ZIPs. Firefox temporary installations are removed when Firefox restarts. A signed permanent Firefox add-on and store-installed Chrome version require separate store publication; these downloads do not claim to be store versions.
+[SHA-256 checksums](https://github.com/janczakb/media-studio/releases/download/v0.2.0/SHA256SUMS.txt) are provided alongside the ZIPs. Firefox temporary installations are removed when Firefox restarts. A signed permanent Firefox add-on and store-installed Chrome version require separate store publication; these downloads do not claim to be store versions.
 
 ## Build from source (optional)
 

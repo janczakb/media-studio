@@ -19,7 +19,9 @@ references and temporary chat attachments have different storage lifecycles.
 A natural request such as “Find the latest launch brief and open it” can use
 actual library search/list results without requiring the user to type its exact
 extension. Ambiguous candidates still need clarification. The assistant must
-receive an action receipt before claiming it opened a file.
+receive an action receipt before claiming it opened a file. The assistant's
+library search tool requests keyword retrieval from the configured index.
+Spotlight's [By meaning mode](/semantic-search) is a separate search surface.
 
 ## Temporary attachments
 
@@ -42,6 +44,23 @@ Staging uses `assistant.attachment_directory`, falling back to
 validated again for provider delivery. Expired/unavailable attachments must be
 uploaded again. Configure [assistant maintenance and retention](/assistant-retention)
 for their lifecycle; uploading a chat attachment does not add a managed library asset.
+
+## Dictate or start from an action
+
+Use **Dictate** (the microphone icon) when the browser exposes speech recognition
+and microphone access in a secure context. Grant microphone access when prompted.
+Polish Studio uses Polish recognition; other Studio locales use English (US).
+If the control is unavailable, type the message directly.
+
+Use **Finish dictation** to put the recognized text in the draft. Use **Cancel**
+or **Escape** to discard the dictated portion and keep the original draft.
+Studio releases the microphone when dictation ends and sends only the text to
+the assistant when submitted. Speech processing is handled by the browser's
+recognition service and may depend on its network service.
+
+The **Actions** menu provides starters for summarizing a file, suggesting a name,
+and planning folder organization. These fill the draft so you can review the
+request before sending it.
 
 ## Authorized tool actions
 

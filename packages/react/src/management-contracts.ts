@@ -73,6 +73,7 @@ export interface TrashRecord {
   name: string;
   kind: 'file' | 'folder';
   mediaType: string | null;
+  thumbnailUrl?: string | null;
   size: number | null;
   revision: number;
   trashedAt: string | null;
@@ -119,6 +120,6 @@ export interface ManagementTransport {
   readVisibleNotifications?(workspace:string,ids:string[],signal:AbortSignal):Promise<{updated:number;unreadCount:number}>;
   notifications?(workspace: string, unread: boolean, cursor: string | null, signal: AbortSignal): Promise<CursorPage<StudioNotification>&{unreadCount?:number}>;
   readNotification?(workspace: string, id: string, read: boolean, signal: AbortSignal): Promise<Pick<StudioNotification,'id'|'readAt'>>;
-  readAllNotifications?(workspace: string, signal: AbortSignal): Promise<{updated:number}>;
+  readAllNotifications?(workspace: string, signal: AbortSignal): Promise<{updated:number;unreadCount?:number}>;
   tags?(workspace: string, search: string, cursor: string | null, signal: AbortSignal): Promise<CursorPage<StudioTag>>;
 }

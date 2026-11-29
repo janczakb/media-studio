@@ -7,7 +7,8 @@ description: "Install Studio in a Laravel panel, serve assets and verify private
 
 1. [Install Studio](/installation) in the Laravel application that serves the
    panel and run the Media Studio migrations. Use a supported Filament 5
-   installation. FLEX Fields is optional for FLEX-specific controls.
+   installation. The Media Studio integration suite also runs on Filament 5.12.1
+   with FLEX Fields installed. FLEX Fields is optional for FLEX-specific controls.
 2. Register the panel's authenticatable model in `media-studio.principals`.
    Register permission definitions for the panel's guard with
    `php artisan media-studio:permissions --guard=web`, substituting your
@@ -92,3 +93,9 @@ array cast. Register usages in the same transaction as the owner save. See
 
 See [the configuration reference](/filament-configuration) for all supported
 Studio-specific field options.
+
+## Add Media Studio to the Filament menu
+
+Register `StudioPanelPlugin` in the target panel provider to add the built-in page, or use `StudioNavigationPlugin` to link to an existing page. Follow
+[Media Studio in the panel menu](/filament-panel-navigation) for the PHP example,
+the built-in icon, visibility rules and the return link from Studio.

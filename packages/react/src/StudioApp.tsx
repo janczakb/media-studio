@@ -24,6 +24,7 @@ import {StudioToasts, useInboxToasts} from './components/management/StudioToasts
 import {useBrowserPush} from './components/management/useBrowserPush';
 import {ContextSidebar} from './components/layout/ContextSidebar';
 import {StudioShell} from './components/layout/StudioShell';
+import {PickerSidebar,PickerWorkspaceSelect} from './components/layout/PickerSidebar';
 import {resolveViewLayout} from './components/layout/layout-config';
 import {WorkspaceCreateDialog} from './components/layout/WorkspaceCreateDialog';
 import {useWorkspaceDirectory} from './components/layout/useWorkspaceDirectory';
@@ -36,7 +37,7 @@ import {StudioHttpError} from './http';
 import {fileCaption,fileNameParts} from './file-caption';
 import {isRTL,Breadcrumbs, Button, Checkbox, Input, Label, Modal, Spinner, Select, ListBox, ToastQueue} from '@heroui/react';
 import {HugeiconsIcon} from '@hugeicons/react';
-import {Add01Icon, Folder01Icon, Image01Icon, Delete02Icon, FolderAddIcon, StarIcon, Bookmark01Icon, TickDouble02Icon, Download01Icon, Share08Icon, FolderMoveToIcon, Undo02Icon, Cancel01Icon, FileZipIcon} from '@hugeicons/core-free-icons';
+import {Add01Icon, Folder01Icon, Image01Icon, Delete02Icon, FolderAddIcon, StarIcon, Bookmark01Icon, TickDouble02Icon, Download01Icon, Share08Icon, FolderMoveToIcon, Undo02Icon, Cancel01Icon, FileZipIcon, Upload04Icon} from '@hugeicons/core-free-icons';
 import {useVirtualizer} from '@tanstack/react-virtual';
 import {animate,motion,useMotionValue,useMotionValueEvent,useReducedMotion} from 'motion/react';
 import {memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react';
@@ -54,6 +55,7 @@ import {FileTypeIcon} from './components/library/FileTypeIcon';
 import {MoveDialog, DestinationDialog} from './components/library/MoveDialog';
 import {useMoveDrag} from './components/selection/useMoveDrag';
 import {EntryActions, type EntryActionHandlers} from './components/library/EntryActions';
+import {FileMutationDialog} from './components/library/FileMutationDialog';
 import {type ToggleFavorite} from './components/library/FavoriteButton';
 import {validateBrowseExtensions} from './browse-extensions';
 import {FilterControls, SortControl} from './components/library/BrowseControls';
@@ -84,16 +86,19 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : '
 export function StudioApp(props: AppProps) {
   const libraryScrollViewport=useRef<HTMLDivElement>(null);
   const {portalContainer, workspaceId} = props;
-  const folderOptionsKey=JSON.stringify(props.layout?.folderTreeOptions??{});
-  const folderNavigation=useMemo(()=>createFolderTreeTransport(props.transport, props.layout?.folderTreeOptions),[props.transport, folderOptionsKey]);
+  const folderOptionsKey=JSON.stringify([props.layout?.folderTreeOptions,props.mode,props.pickerScopedFolder,props.pickerWorkspaceFolders]);
+  const folderNavigation=useMemo(()=>createFolderTreeTransport(props.transport, workspace=>({...props.layout?.folderTreeOptions,...(props.mode==='picker'?{scopeRoot:props.pickerWorkspaceFolders?.[workspace]?.scope??props.pickerScopedFolder??undefined}:{})})),[props.transport, folderOptionsKey]);
   const transport=folderNavigation.transport;
   useEffect(()=>()=>folderNavigation.destroy(),[folderNavigation]);
   const syncUrl = props.syncUrl === true && props.mode !== 'picker';
-  const pickerRoot = props.mode==='picker' ? props.pickerScopedFolder ?? null : null;
+  const rememberedPickerLocation=props.pickerInitialLocation && (workspaceId ? props.pickerInitialLocation.workspaceId===workspaceId : props.workspaceIds?.includes(props.pickerInitialLocation.workspaceId)) ? props.pickerInitialLocation : undefined;
+  const initialPickerWorkspace=rememberedPickerLocation?.workspaceId??workspaceId??props.workspaceIds?.[0]??props.pickerInitialSelection?.[0]?.workspaceId??null;
   const [location, setLocation] = useState(() => syncUrl ? readStudioLocation(window.location.href) : {
     ...defaultStudioLocation(),
-    folder: props.mode==='picker' ? pickerRoot ?? props.pickerInitialFolder ?? null : null,
+    workspace: props.mode==='picker'?initialPickerWorkspace:null,
+    folder: props.mode==='picker' ? rememberedPickerLocation ? rememberedPickerLocation.folderId : (initialPickerWorkspace?props.pickerWorkspaceFolders?.[initialPickerWorkspace]?.initial??props.pickerWorkspaceFolders?.[initialPickerWorkspace]?.scope:undefined)??props.pickerInitialFolder??props.pickerScopedFolder??null : null,
   });
+  const pickerRoot = props.mode==='picker' ? (location.workspace?props.pickerWorkspaceFolders?.[location.workspace]?.scope:undefined)??props.pickerScopedFolder??null : null;
   const locationRef = useRef(location);
   const setRoute = useCallback((next: StudioLocation, replace = false) => {
     locationRef.current = next;
@@ -162,6 +167,13 @@ export function StudioApp(props: AppProps) {
     props.onSelectionReset?.();
   },[props.onSelectionReset,updatePickerSelection]);
   const [layout, setLayout] = useState<LibraryLayout>('grid');
+  const compactLayoutAnchor = useRef<(() => void)|null>(null);
+  const [compactCounts, setCompactCounts] = useState<{workspace:string; starred?:number; recent?:number}|null>(null);
+  const reportCompactCount = useCallback((workspace:string, view:'starred'|'recent', count:number) => {
+    setCompactCounts(current => current?.workspace===workspace
+      ? current[view]===count ? current : {...current,[view]:count}
+      : {workspace,[view]:count});
+  },[]);
   const photoMedia: PhotoMedia = location.media;
   const photoPeriod: PhotoPeriod = location.period;
   const [photoAspect,setPhotoAspect] = useState<PhotoAspect>('square');
@@ -259,6 +271,13 @@ export function StudioApp(props: AppProps) {
   const requestedWorkspace = workspaceId ?? location.workspace ?? (view==='application'?lastWorkspaceId.current:null);
   const active = requestedWorkspace ? workspaces.find(w => w.id === requestedWorkspace) : workspaces[0];
   const activeId = active?.id;
+  useEffect(() => {
+    if (props.mode!=='picker'||workspaceId||loading||active||!workspaces.length) return;
+    const workspace=workspaces[0]!.id;
+    const folders=props.pickerWorkspaceFolders?.[workspace];
+    setPath([]);
+    setRoute({...locationRef.current,workspace,folder:folders?.initial??folders?.scope??props.pickerInitialFolder??props.pickerScopedFolder??null,file:null,view:'files'},true);
+  },[props.mode,workspaceId,loading,active,workspaces,props.pickerWorkspaceFolders,props.pickerInitialFolder,props.pickerScopedFolder,setRoute]);
   const navigationClient = useMemo(() => activeId && transport.folders ? new FolderNavigationClient(activeId, transport.folders) : null, [activeId, transport]);
   useEffect(() => () => navigationClient?.cancel(), [navigationClient]);
 
@@ -277,10 +296,10 @@ export function StudioApp(props: AppProps) {
     if(action.command==='open'&&e){setRoute({...locationRef.current,workspace:activeId,view:'files',...(e.kind==='folder'?{folder:e.id,file:null}:{file:e.id})});return;}
     if(action.command==='download'&&e){window.location.assign(transport.contentUrl(activeId,e.id,true));return;}
     assistantMutation();
-    const labels:Record<string,[string,string]>={rename:['Zmieniono nazwę','Renamed'],move:['Przeniesiono','Moved'],favorite:['Zmieniono ulubione','Favorite updated'],tags:['Zapisano tagi','Tags saved'],comment:['Dodano komentarz','Comment added'],resolve_comment:['Zmieniono status komentarza','Comment status updated'],create_folder:['Utworzono folder','Folder created'],trash:['Przeniesiono do kosza','Moved to trash'],restore:['Przywrócono','Restored'],create_share:['Utworzono link','Share link created']};
+    const labels:Record<string,string>={rename:t.assistantResultRename,move:t.assistantResultMove,favorite:t.assistantResultFavorite,tags:t.assistantResultTags,comment:t.assistantResultComment,resolve_comment:t.assistantResultResolveComment,create_folder:t.assistantResultCreateFolder,trash:t.assistantResultTrash,restore:t.assistantResultRestore,create_share:t.assistantResultCreateShare};
     let undoing=false;
-    toastQueue.add({title:labels[action.action]?.[locale==='pl'?0:1]??(locale==='pl'?'Wykonano akcję':'Action completed'),description:e?.name,variant:'success',...(action.undoable&&transport.assistant?.undo?{actionProps:{children:locale==='pl'?'Cofnij':'Undo',onPress:()=>{if(undoing)return;undoing=true;void transport.assistant!.undo!(activeId,action.actionId,new AbortController().signal).then(()=>{assistantMutation();toastQueue.add({title:locale==='pl'?'Cofnięto akcję':'Action undone',variant:'success'},{timeout:4000});}).catch(error=>{undoing=false;toastQueue.add({title:locale==='pl'?'Nie udało się cofnąć':'Could not undo',description:error instanceof Error?error.message:String(error),variant:'danger'},{timeout:7000});});}}}:{})},{timeout:12000});
-  },[activeId,props.user?.email,setRoute,transport,assistantMutation,toastQueue,locale]);
+    toastQueue.add({title:labels[action.action]??(t.assistantActionCompleted),description:e?.name,variant:'success',...(action.undoable&&transport.assistant?.undo?{actionProps:{children:t.assistantUndo,onPress:()=>{if(undoing)return;undoing=true;void transport.assistant!.undo!(activeId,action.actionId,new AbortController().signal).then(()=>{assistantMutation();toastQueue.add({title:t.assistantActionUndone,variant:'success'},{timeout:4000});}).catch(error=>{undoing=false;toastQueue.add({title:t.assistantCouldNotUndo,description:error instanceof Error?error.message:String(error),variant:'danger'},{timeout:7000});});}}}:{})},{timeout:12000});
+  },[activeId,props.user?.email,setRoute,transport,assistantMutation,toastQueue,t]);
 
   const browserPush = useBrowserPush(
     props.mode === 'picker' || active?.permissions?.['notifications.view'] === false ? undefined : management?.browserPush,
@@ -382,6 +401,17 @@ export function StudioApp(props: AppProps) {
     const pathReady=!location.folder||resolvedPath!==null&&resolvedPath.workspace===activeId&&resolvedPath.items.at(-1)?.id===location.folder;
     if (!loading && sourcesReady && aiReady && (error || folderError || !active || managedView || libraryReady&&pathReady)) props.onInitialReady();
   }, [loading, error, folderError, active, activeId, location.folder, path, managedView, libraryReady, sourcesReady, aiReady, props.onInitialReady]);
+  const reportedPickerLocation=useRef('');
+  useEffect(() => {
+    if (props.mode!=='picker'||!props.onPickerLocationChange||!activeId||loading||error||folderError||!libraryReady) return;
+    const resolved=knownPath.current;
+    if(location.folder && (resolved?.workspace!==activeId||resolved.items.at(-1)?.id!==location.folder)) return;
+    const next={workspaceId:activeId,folderId:location.folder??null};
+    const key=JSON.stringify(next);
+    if(reportedPickerLocation.current===key)return;
+    reportedPickerLocation.current=key;
+    props.onPickerLocationChange(next);
+  },[props.mode,props.onPickerLocationChange,activeId,loading,error,folderError,libraryReady,location.folder,path]);
   useEffect(() => {
     if (!activeId || !transport.folders?.changes) return;
     const sync = new NavigationSync(activeId, transport.folders, page => {
@@ -477,20 +507,36 @@ export function StudioApp(props: AppProps) {
     return true;
   },[activeId,pickerLimit,pickerAccepts,props.pickerMultipleSelection,props.onSelect,props.onSelectionReset,updatePickerSelection]);
   const viewLayout = resolveViewLayout(view, props.layout, isPicker);
+  const compactLibraryHeader = view==='starred'||view==='recent';
+  const showWorkspaceDetails = !isPicker && !compactLibraryHeader && view!=='photos';
+  const compactLoadedItems = compactLibraryHeader
+    ? t.loadedItems.replace('{count}',new Intl.NumberFormat(locale).format(compactCounts?.workspace===activeId ? compactCounts?.[view]??0 : 0))
+    : '';
+  useLayoutEffect(()=>{
+    if((compactLibraryHeader||view==='files')&&libraryScrollViewport.current)libraryScrollViewport.current.scrollTop=0;
+  },[activeId,compactLibraryHeader,view]);
   const panelType = viewLayout.panel;
   const customPanel = panelType && typeof panelType === 'object' ? panelType : null;
   const panelSection = 'library';
   const hideSidebar = !panelType;
-  const panel = customPanel ? customPanel.render({view, workspace: active ?? null, locale, close: () => setSidebarOpen(false), navigate: navigateView}) : panelType ?
+  const changePickerWorkspace=(id:string)=>{
+    if(!workspaces.some(workspace=>workspace.id===id)||id===activeId)return;
+    const folders=props.pickerWorkspaceFolders?.[id];
+    setRoute({...location,workspace:id,view:'files',folder:folders?.initial??folders?.scope??props.pickerInitialFolder??props.pickerScopedFolder??null,file:null});
+    setPath([]);setCollapsedPath(false);setSearch('');setFilters({});setSidebarOpen(false);
+  };
+  const pickerWorkspaceSelector=isPicker&&active&&workspaces.length>1?<PickerWorkspaceSelect workspaces={workspaces} active={active.id} onChange={changePickerWorkspace} portal={portalContainer} t={t}/>:null;
+  const choosePickerFolder=(folder:FolderSummary)=>{setSearch('');changeFolder(folderTree?.pathTo(folder)??[folder]);setSidebarOpen(false);};
+  const panel = customPanel ? customPanel.render({view, workspace: active ?? null, locale, close: () => setSidebarOpen(false), navigate: navigateView}) : panelType && isPicker ? <PickerSidebar client={folderTree} path={path} collapsed={collapsedPath} selected={location.folder} preferenceKey={preferenceKey+'.picker'} t={t} onRoot={()=>{if(pickerRoot){setRoute({...location,folder:pickerRoot,file:null});setSearch('');}else changeFolder([]);}} onFolder={choosePickerFolder} workspaceSelector={props.layout?.picker==='workspaces'?pickerWorkspaceSelector:null}/> : panelType ?
     <ContextSidebar section={panelSection} view={view} folderTree={props.layout?.folderTree===false?null:folderTree} folderPath={path} collapsedPath={collapsedPath} selectedFolder={location.folder} preferenceKey={preferenceKey} onFolder={(folder:FolderSummary)=>{setSection('library');setSearch('');changeFolder(folderTree?.pathTo(folder)??[folder]);setSidebarOpen(false);}} canApplicationFiles={canApplicationFiles} transport={transport} management={management} workspaces={workspaces} activeId={activeId} canCreate={canCreate} locale={locale} portalContainer={portalContainer} t={t}
       onView={navigateView} onWorkspace={id=>{setRoute({...location, view:view==='application'?'files':view, workspace:id, folder:null, file:null});setPath([]);setSearch('');setSidebarOpen(false);}}
       onCreate={()=>{setWorkspaceDialog(true);setSidebarOpen(false);}} onSaved={updated=>setWorkspaces(current=>current.map(item=>item.id===updated.id?updated:updated.isDefault?{...item,isDefault:false}:item))}/> : null;
-  return <ShortcutContext value={shortcuts}><TimePreferences zone={preferences.autoTimezone===false&&validTimeZone(preferences.timezone)?preferences.timezone:browserTimeZone()} locale={language}><AssistantBoundary userName={props.user?.name??(locale==='pl'?'Ty':'You')} onMutation={assistantMutation} onAction={assistantAction} configuration={aiInfo?.assistant} transport={transport.assistant} workspace={activeId??null} file={location.file} folder={location.folder} portal={portalContainer} locale={locale} identity={props.user?.email??'session'}><StudioShell libraryScrollRef={libraryScrollViewport} scrollLibrary={!managedView&&!!active&&view!=='photos'} pickerPreviewLayer={isPicker&&<div className="fms-picker-preview-layer" ref={setPickerPreviewLayer}/>} preferenceKey={preferenceKey} picker={isPicker} panel={panel} panelKey={customPanel?.id ?? panelSection} panelLabel={customPanel?.label ?? (panelSection==='library'?t.library:t.workspaces)} panelWidth={viewLayout.panelWidth} open={sidebarOpen} onOpenChange={setSidebarOpen} closeLabel={t.closeNavigation} openLabel={t.openNavigation}
+  return <ShortcutContext value={shortcuts}><TimePreferences zone={preferences.autoTimezone===false&&validTimeZone(preferences.timezone)?preferences.timezone:browserTimeZone()} locale={language}><AssistantBoundary userName={props.user?.name??(t.assistantYou)} onMutation={assistantMutation} onAction={assistantAction} configuration={aiInfo?.assistant} transport={transport.assistant} workspace={activeId??null} file={location.file} folder={location.folder} portal={portalContainer} locale={locale} identity={props.user?.email??'session'}><StudioShell libraryScrollRef={libraryScrollViewport} scrollLibrary={!managedView&&!!active&&view!=='photos'} pickerPreviewLayer={isPicker&&<div className="fms-picker-preview-layer" ref={setPickerPreviewLayer}/>} preferenceKey={preferenceKey} picker={isPicker} panel={panel} panelKey={customPanel?.id ?? panelSection} panelLabel={customPanel?.label ?? (panelSection==='library'?t.library:t.workspaces)} panelWidth={viewLayout.panelWidth} open={sidebarOpen} onOpenChange={setSidebarOpen} closeLabel={t.closeNavigation} openLabel={t.openNavigation}
     rail={viewLayout.rail&&<NavRail section={section} items={props.layout?.navigation===false?undefined:props.layout?.navigation?.items} onNavigate={next=>{if(hideSidebar||view==='application')navigateView('files');navigateSection(next);}} view={view}
       canIntegrations={!!transport.integrations&&!!active&&active.permissions?.['integrations.view']!==false} canAi={!!aiInfo} canSettings={!active||active.permissions?.['settings.view']!==false||active.permissions?.['notifications.view']!==false} canMembers={!!active&&active.permissions?.['members.view']===true} onView={next=>{setSection('library');navigateView(next);}} onSettings={()=>setSettingsOpen(true)} canShare={!!management?.shares&&!!active&&active.permissions?.['shares.view']!==false} unreadCount={inbox.unread} canNotify={!!management?.notifications&&!!active&&active.permissions?.['notifications.view']!==false} labels={t} portal={portalContainer}
-      logoUrl={props.branding?.logoUrl??new URL('./studio-mark.svg',import.meta.url).href} logoLabel={props.branding?.logoLabel??'FLEX Media Studio'}/>}
+      logoUrl={props.branding?.logoUrl??new URL('./studio-mark.svg',import.meta.url).href} logoLabel={props.branding?.logoLabel??'FLEX Media Studio'} logoHref={props.branding?.logoHref}/>}
     header={navigation=>viewLayout.header&&
-      <StudioHeader onAccountSecurity={props.onAccountSecurity} workspaces={workspaces} activeWorkspace={active} multiWorkspace={multipleEnabled} canCreateWorkspace={canCreate} onWorkspace={id=>{setRoute({...location,workspace:id,view:'files',folder:null,file:null});setPath([]);setSearch('');}} onCreateWorkspace={()=>setWorkspaceDialog(true)} onManageWorkspace={()=>setWorkspaceEditor(active??null)} onSettings={()=>setSettingsOpen(true)} onTrash={()=>navigateView('trash')} onLogout={props.onLogout} workspaceSelector={isPicker&&active&&workspaces.length>1&&<div className="fms-picker-workspaces"><Select variant="secondary" aria-label={t.workspaces} value={active.id} onChange={key=>{if(typeof key!=='string'||!workspaces.some(w=>w.id===key))return;clearPickerSelection();setRoute({...location,workspace:key,folder:null,file:null});setPath([]);setSearch('');setFilters({});}}><Select.Trigger><Select.Value/><Select.Indicator/></Select.Trigger><Select.Popover UNSTABLE_portalContainer={portalContainer}><ListBox>{workspaces.map(w=><ListBox.Item key={w.id} id={w.id} textValue={w.name}><Label>{w.name}</Label><ListBox.ItemIndicator/></ListBox.Item>)}</ListBox></Select.Popover></Select></div>} picker={isPicker} search={search} onSearch={setSearch} user={viewerProfile} appearance={appearance} onAppearance={changeAppearance} portal={portalContainer} t={t}
+      <StudioHeader onAccountSecurity={props.onAccountSecurity} workspaces={workspaces} activeWorkspace={active} multiWorkspace={multipleEnabled} canCreateWorkspace={canCreate} onWorkspace={id=>{setRoute({...location,workspace:id,view:'files',folder:null,file:null});setPath([]);setSearch('');}} onCreateWorkspace={()=>setWorkspaceDialog(true)} onManageWorkspace={()=>setWorkspaceEditor(active??null)} onSettings={()=>setSettingsOpen(true)} onTrash={()=>navigateView('trash')} onLogout={props.onLogout} workspaceSelector={props.layout?.picker==='workspaces'?null:pickerWorkspaceSelector} picker={isPicker} search={search} onSearch={setSearch} user={viewerProfile} appearance={appearance} onAppearance={changeAppearance} portal={portalContainer} t={t}
         breadcrumbs={!isPicker&&<FolderBreadcrumbs path={view==='files'?path:[]} collapsed={view==='files'&&collapsedPath} client={navigationClient} portal={portalContainer} t={t} rootLabel={viewLabel} {...(view==='files'&&location.folder&&path.at(-1)?.id===location.folder?{onBack:()=>changeFolder(path.slice(0,-1))}:{})} onRoot={()=>navigateView(view==='files'?'files':view)} onFolder={folder=>{const index=path.findIndex(item=>item.id===folder.id);changeFolder(index>=0?path.slice(0,index+1):[folder]);}}/>}
         navigation={navigation}/>}
     overlays={<>
@@ -512,7 +558,7 @@ export function StudioApp(props: AppProps) {
       onSaved={(workspace, value) => {setPolicy({workspace, value}); queue?.invalidatePolicy(workspace);}} onClose={() => setSettingsOpen(false)}/>}
     {workspaceDialog&&<WorkspaceCreateDialog directoryWorkspace={active?.id} identityEnabled={workspaceIdentity} portal={portalContainer} transport={transport} onClose={()=>setWorkspaceDialog(false)} onCreated={w=>{setWorkspaces(list=>list.some(item=>item.id===w.id)?list:[...list,w]);setRoute({...location,workspace:w.id,folder:null,file:null,view:'files'});setPath([]);setSearch('');}}/>}
     </>}>
-      {view==='integrations'&&!isPicker ? <IntegrationsPage key={activeId??'none'} workspace={activeId} workspaces={workspaces} transport={transport} locale={locale} portal={portalContainer} search={debouncedSearch} detail={location.integration??null} onDetail={integration=>setRoute({...location,integration,file:null})} onAi={aiTab=>setRoute({...location,view:'ai',aiTab,file:null,folder:null})} onWorkspace={workspace=>setRoute({...location,workspace,file:null,folder:null})}/> : view==='ai'&&!isPicker ? <AiPage initialSection={location.aiTab??'connection'} workspace={activeId} transport={transport} onOpen={id=>setRoute({...location,view:'files',workspace:activeId??null,folder:null,file:id})} info={aiInfo} error={transport.aiInfo?aiError:(locale==='pl'?'Połączenia AI nie są dostępne w tej integracji.':'AI connections are not available in this integration.')} onRetry={()=>setAiAttempt(n=>n+1)} locale={locale} portal={portalContainer}/> : view==='application'&&!isPicker&&transport.applicationFiles ? <ApplicationFilesPage portal={portalContainer} transport={transport.applicationFiles} locale={locale} sourceId={location.source??null} folderId={location.applicationFolder??null} search={debouncedSearch} onNavigate={(source,applicationFolder)=>setRoute({...location,view:'application',workspace:null,folder:null,file:null,source,applicationFolder})}
+      {view==='integrations'&&!isPicker ? <IntegrationsPage key={activeId??'none'} workspace={activeId} workspaces={workspaces} transport={transport} locale={locale} portal={portalContainer} search={debouncedSearch} detail={location.integration??null} onDetail={integration=>setRoute({...location,integration,file:null})} onAi={aiTab=>setRoute({...location,view:'ai',aiTab,file:null,folder:null})} onWorkspace={workspace=>setRoute({...location,workspace,file:null,folder:null})}/> : view==='ai'&&!isPicker ? <AiPage initialSection={location.aiTab??'connection'} workspace={activeId} transport={transport} info={aiInfo} error={transport.aiInfo?aiError:(t.assistantUnavailable)} onRetry={()=>setAiAttempt(n=>n+1)} locale={locale} portal={portalContainer}/> : view==='application'&&!isPicker&&transport.applicationFiles ? <ApplicationFilesPage portal={portalContainer} transport={transport.applicationFiles} locale={locale} sourceId={location.source??null} folderId={location.applicationFolder??null} search={debouncedSearch} onNavigate={(source,applicationFolder)=>setRoute({...location,view:'application',workspace:null,folder:null,file:null,source,applicationFolder})}
         renderLibrary={parameters=><Library onSearch={()=>setSearchOpen(true)} key={JSON.stringify([location.source??null,parameters.scope.id,parameters.query])} {...props} user={viewerProfile} onInitialReady={markLibraryReady} locale={locale} transport={parameters.transport} scope={parameters.scope} query={parameters.query}
           routeFile={location.file} onPreviewRoute={onApplicationPreview} previewLink={undefined} accept={undefined} queue={null} comments={false}
           onSourceImportComplete={onSourceImportComplete} onTransferComplete={onTransferComplete} onNavigate={parameters.onNavigate} recordVisit={()=>{}} t={t}
@@ -523,21 +569,21 @@ export function StudioApp(props: AppProps) {
           {view==='members'&&<MembersPage workspace={active} transport={transport} portal={portalContainer} locale={locale}/>}
           {view==='shares'&&<SharesPage workspace={active.id} transport={management} portal={portalContainer} locale={locale} guestUploads={active.guestUploads===true}/>}
           {view==='trash'&&<TrashPage workspace={active.id} transport={management} portal={portalContainer} locale={locale}/>}
-          {view==='notifications'&&<NotificationsPage canMarkRead={active.permissions?.['notifications.manage']!==false} onUnread={inbox.setUnread} browserPush={browserPush} t={t} workspace={active.id} transport={management} locale={locale} onOpen={id=>setRoute({...location,workspace:active.id,view:'files',folder:null,file:id})}/>}
-          {view==='tags'&&<TagsPage workspace={active.id} transport={management} locale={locale} onOpenTag={tag=>{setFilters({});setRoute({...location,workspace:active.id,view:'tagged',tag:tag.id,folder:null,file:null});}}/>}
+          {view==='notifications'&&<NotificationsPage canMarkRead={active.permissions?.['notifications.manage']!==false} onUnread={inbox.setUnread} unreadCount={inbox.unread} browserPush={browserPush} t={t} workspace={active.id} transport={management} locale={locale} onOpen={id=>setRoute({...location,workspace:active.id,view:'files',folder:null,file:id})}/>}
+          {view==='tags'&&<TagsPage workspace={active.id} transport={management} onOpenTag={tag=>{setFilters({});setRoute({...location,workspace:active.id,view:'tagged',tag:tag.id,folder:null,file:null});}}/>}
         </> : <>
         <div className={view!=='photos'?'fms-library-viewport':'fms-library-viewport-pass'}>
         <div className="fms-library-header">
-          <div className="fms-title-row"><div><div className="fms-title-heading">{isPicker&&location.folder&&location.folder!==pickerRoot&&path.at(-1)?.id===location.folder&&<Button isIconOnly variant="ghost" size="sm" aria-label={t.back} onPress={()=>changeFolder(path.slice(0,-1))}><Icon icon={ArrowLeft01Icon} size={17}/></Button>}<h1>{title}</h1><span ref={setTitleCount} className="fms-title-count"/><span className="fms-folder-favorite-slot">{folderDetails?.id===location.folder && transport.star && <Button isIconOnly size="sm" variant="ghost" aria-label={folderDetails.starred ? t.unfavorite : t.favorite} aria-pressed={folderDetails.starred === true} isDisabled={folderStarPending} onPress={() => {
+          <div className={compactLibraryHeader?"fms-title-row fms-title-row-compact":"fms-title-row"}><div><div className="fms-title-heading">{isPicker&&location.folder&&location.folder!==pickerRoot&&path.at(-1)?.id===location.folder&&<Button isIconOnly variant="ghost" size="sm" aria-label={t.back} onPress={()=>changeFolder(path.slice(0,-1))}><Icon icon={ArrowLeft01Icon} size={17}/></Button>}<h1>{title}</h1>{compactLibraryHeader?<span className="fms-title-count">{compactLoadedItems}</span>:<span ref={setTitleCount} className="fms-title-count"/>}<span className="fms-folder-favorite-slot">{folderDetails?.id===location.folder && transport.star && <Button isIconOnly size="sm" variant="ghost" aria-label={folderDetails.starred ? t.unfavorite : t.favorite} aria-pressed={folderDetails.starred === true} isDisabled={folderStarPending} onPress={() => {
             const folder = folderDetails; const controller = new AbortController(); setFolderStarPending(true);
             void transport.star!(active.id, folder.id, !folder.starred, controller.signal).then(({starred}) => setFolderDetails(current => current?.id === folder.id ? {...current, starred} : current)).catch(() => {}).finally(() => setFolderStarPending(false));
-          }}><Icon icon={Bookmark01Icon} size={19}/></Button>}</span></div></div><div className="fms-title-right"><span className="fms-title-date-slot">{!isPicker&&(folderDetails?.updatedAt ?? (!location.folder ? active.updatedAt : null)) && (() => {const updated = folderDetails?.updatedAt ?? active.updatedAt!; return Number.isFinite(Date.parse(updated)) ? <time className="fms-title-time" dateTime={updated}>{new Intl.DateTimeFormat(locale,{dateStyle:"medium"}).format(new Date(updated))}</time> : null;})()}</span>{!isPicker&&active.permissions?.['members.view']!==false&&<WorkspaceMembers workspace={active} transport={transport} portal={portalContainer} locale={locale}/>}<div className="fms-library-actions" ref={setLibraryActions}/></div></div>
-          {view==='photos'?<PhotosToolbar media={photoMedia} onMediaChange={media => setRoute({...location, workspace: active.id, media, file: null})} period={photoPeriod} onPeriodChange={period => setRoute({...location, workspace: active.id, period, file: null})} aspect={photoAspect} onAspectChange={setPhotoAspect} zoom={photoZoom} onZoomChange={value=>photoZoomHandler.current?.(value)} portal={portalContainer} t={t}/>:<div className="fms-library-sticky"><div className="fms-toolbar"><div className="fms-toolbar-filters">
+          }}><Icon icon={Bookmark01Icon} size={19}/></Button>}</span></div></div><div className="fms-title-right"><span className="fms-title-date-slot">{showWorkspaceDetails&&(folderDetails?.updatedAt ?? (!location.folder ? active.updatedAt : null)) && (() => {const updated = folderDetails?.updatedAt ?? active.updatedAt!; return Number.isFinite(Date.parse(updated)) ? <time className="fms-title-time" dateTime={updated}>{new Intl.DateTimeFormat(locale,{dateStyle:"medium"}).format(new Date(updated))}</time> : null;})()}</span>{showWorkspaceDetails&&active.permissions?.['members.view']!==false&&<WorkspaceMembers workspace={active} transport={transport} portal={portalContainer} locale={locale}/>}{compactLibraryHeader?<div className="fms-toolbar-view"><LayoutControl layout={layout} onChange={value=>{compactLayoutAnchor.current?.();setLayout(value);}} portal={portalContainer} t={t}/></div>:view!=='photos'&&<div className="fms-library-actions" ref={setLibraryActions}/>}</div></div>
+          {view==='photos'?<PhotosToolbar media={photoMedia} onMediaChange={media => setRoute({...location, workspace: active.id, media, file: null})} period={photoPeriod} onPeriodChange={period => setRoute({...location, workspace: active.id, period, file: null})} aspect={photoAspect} onAspectChange={setPhotoAspect} zoom={photoZoom} onZoomChange={value=>photoZoomHandler.current?.(value)} portal={portalContainer} t={t}/>:<div className="fms-library-sticky">{!compactLibraryHeader&&<div className={view==='files'&&!isPicker?'fms-toolbar fms-toolbar-files':'fms-toolbar'}><div className="fms-toolbar-filters">
             {browseControls&&<FilterControls uploaders={!!transport.members&&active.permissions?.['members.view']===true} filters={filters} customFilters={customFilters} extensions={browseExtensions} transport={transport} workspace={active.id} portal={portalContainer} t={t} apply={(builtIn,custom)=>{setFilters(builtIn);setCustomFilters(custom);}}/>}
-          </div><div className="fms-toolbar-view" ref={setLibraryTools}/></div><div ref={setSelectionSlot}/></div>}
+          </div><div className="fms-toolbar-view" ref={setLibraryTools}/></div>}<div ref={setSelectionSlot}/></div>}
         </div>
         {folderError ? <div className="fms-centered" role="alert"><p>{folderError}</p><Button onPress={() => navigateView('files')}>{t.files}</Button></div> : <Library scrollViewport={view!=='photos'?libraryScrollViewport:undefined} onSearch={()=>setSearchOpen(true)} externalRevision={navigationRevision} toastQueue={toastQueue} key={JSON.stringify([active.id,query.view,query.search,query.photos,assistantRevision])} {...props} theme={theme} transport={transport} user={viewerProfile} onInitialReady={markLibraryReady} locale={locale} scope={active} query={query} folderPath={path.map(folder=>folder.name)} routeFile={location.file} onPreviewRoute={onPreviewRoute} previewLink={syncUrl ? previewLink : undefined} accept={pickerMimeTypes?.join(',') ?? (policy?.workspace === active.id ? policy.value.extensions.map(extension => '.' + extension).join(',') : undefined)} queue={queue} onSourceImportComplete={onSourceImportComplete} onTransferComplete={onTransferComplete} onNavigate={navigateFolder} recordVisit={recordVisit} t={t}
-          photoZoomHandler={photoZoomHandler} photoAspect={photoAspect} photoZoom={photoZoom} onPhotoZoom={setPhotoZoom} layout={layout} onLayoutChange={setLayout} actionSlot={libraryActions} toolSlot={libraryTools} titleCountSlot={titleCount} selectionSlot={view!=='photos'?selectionSlot:null} pickerPreviewLayer={pickerPreviewLayer} pickerChoice={isPicker?{selection:pickerSelection, limit:pickerLimit, multiple:props.pickerMultipleSelection??pickerLimit>1, enabled:!!(props.onPickerSelectionChange||props.onSelect), toggle:togglePickerSelection, selectLoaded:selectPickerLoaded, clear:clearPickerSelection}:undefined}
+          photoZoomHandler={photoZoomHandler} photoAspect={photoAspect} photoZoom={photoZoom} onPhotoZoom={setPhotoZoom} layout={layout} onLayoutChange={setLayout} actionSlot={view==='photos'||compactLibraryHeader?null:libraryActions} toolSlot={compactLibraryHeader?null:libraryTools} titleCountSlot={compactLibraryHeader?null:titleCount} compactLayoutAnchor={compactLibraryHeader?compactLayoutAnchor:undefined} onCompactCount={compactLibraryHeader?reportCompactCount:undefined} selectionSlot={view!=='photos'?selectionSlot:null} pickerPreviewLayer={pickerPreviewLayer} pickerChoice={isPicker?{selection:pickerSelection, limit:pickerLimit, multiple:props.pickerMultipleSelection??pickerLimit>1, enabled:!!(props.onPickerSelectionChange||props.onSelect), toggle:togglePickerSelection, selectLoaded:selectPickerLoaded, clear:clearPickerSelection}:undefined}
           sorter={browseControls?<SortControl extensions={browseExtensions} sort={sort.key} direction={sort.direction} portal={portalContainer} t={t} order={(key,direction)=>setSort({key,direction})}/>:null}/>}
         </div>
         </>}
@@ -547,7 +593,7 @@ export function StudioApp(props: AppProps) {
 
 type PickerChoice = {selection:ReadonlyMap<string,MediaReference>; limit:number; multiple:boolean; enabled:boolean; toggle:(entry:Entry,checked:boolean)=>boolean; selectLoaded:(entries:Entry[])=>void; clear:()=>void};
 
-function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPreviewLayer?:HTMLDivElement|null;pickerChoice?:PickerChoice|undefined;scrollViewport?:React.RefObject<HTMLDivElement|null>|undefined;onSearch?:()=>void;externalRevision?: number;toastQueue?: ToastQueue;folderPath?:readonly string[]; scope: LibraryScope; query: BrowseQuery; routeFile: string | null; onPreviewRoute: (file: string | null, replace?: boolean) => void; previewLink: ((entry: Entry) => string) | undefined; accept: string | undefined; queue:TransferQueue|null; onSourceImportComplete:React.RefObject<((workspace:string)=>void)|null>; onTransferComplete:React.RefObject<((item:TransferItem)=>void)|null>; onNavigate: (entry: Entry) => void; recordVisit:(workspace:string,entry:string)=>void; t: Messages; photoZoomHandler:React.RefObject<((value:number)=>void)|null>; photoAspect:PhotoAspect; photoZoom:number; onPhotoZoom:(value:number)=>void; actionSlot: HTMLDivElement|null; toolSlot: HTMLDivElement|null; titleCountSlot: HTMLSpanElement|null; sorter: ReactNode; layout: LibraryLayout; onLayoutChange: (layout: LibraryLayout) => void}) {
+function Library(props: AppProps & {compactLayoutAnchor?:React.RefObject<(() => void)|null>|undefined;onCompactCount?:((workspace:string, view:'starred'|'recent', count:number)=>void)|undefined;selectionSlot?:HTMLDivElement|null;pickerPreviewLayer?:HTMLDivElement|null;pickerChoice?:PickerChoice|undefined;scrollViewport?:React.RefObject<HTMLDivElement|null>|undefined;onSearch?:()=>void;externalRevision?: number;toastQueue?: ToastQueue;folderPath?:readonly string[]; scope: LibraryScope; query: BrowseQuery; routeFile: string | null; onPreviewRoute: (file: string | null, replace?: boolean) => void; previewLink: ((entry: Entry) => string) | undefined; accept: string | undefined; queue:TransferQueue|null; onSourceImportComplete:React.RefObject<((workspace:string)=>void)|null>; onTransferComplete:React.RefObject<((item:TransferItem)=>void)|null>; onNavigate: (entry: Entry) => void; recordVisit:(workspace:string,entry:string)=>void; t: Messages; photoZoomHandler:React.RefObject<((value:number)=>void)|null>; photoAspect:PhotoAspect; photoZoom:number; onPhotoZoom:(value:number)=>void; actionSlot: HTMLDivElement|null; toolSlot: HTMLDivElement|null; titleCountSlot: HTMLSpanElement|null; sorter: ReactNode; layout: LibraryLayout; onLayoutChange: (layout: LibraryLayout) => void}) {
   const {transport, scope:workspace, query, t, portalContainer,queue,onTransferComplete,routeFile,onPreviewRoute} = props;
   const shortcuts=useShortcutRegistry();
   const ownScroll = useRef<HTMLDivElement>(null);
@@ -657,6 +703,12 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
     const seen = new Set<string>();
     return pages.flatMap(p => p.items).filter(item => {if (seen.has(item.id) || pendingMoves.has(item.id)) return false; seen.add(item.id); return true;});
   }, [pages, pendingMoves]);
+  const {onCompactCount,compactLayoutAnchor} = props;
+  useLayoutEffect(()=>{
+    if (!navigationPending && (query.view==='starred'||query.view==='recent')) {
+      onCompactCount?.(workspace.id,query.view,items.length);
+    }
+  },[onCompactCount,workspace.id,query.view,navigationPending,items.length]);
   const rowEntries=useMemo<TimelineRow[]>(()=>isPhotos?timelineRows(items,columns,photoGeometry.cell,query.photos?.period??'days',props.locale):Array.from({length:Math.ceil(items.length/columns)},(_,index)=>({key:items[index*columns]!.id,entries:items.slice(index*columns,(index+1)*columns),height:rowHeight,start:rowPaddingStart+index*rowHeight})),[items,columns,rowHeight,rowPaddingStart,isPhotos,photoGeometry.cell,query.photos?.period,props.locale]);
   const rows=rowEntries.length;
   const virtualizer = useVirtualizer({count:rows,getScrollElement:()=>scroll.current,estimateSize:index=>rowEntries[index]?.height??rowHeight,paddingStart:rowPaddingStart,scrollMargin,overscan:isPhotos?5:2,getItemKey:index=>rowEntries[index]?.key??index});
@@ -678,6 +730,11 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
     const offsetHeight=offset<0&&rowPaddingStart?rowPaddingStart:(group.height||rowHeight);
     if(first)anchor.current={id:first.id,offset:Math.max(-1,Math.min(1,offset/offsetHeight)),y};
   },[]);
+  useLayoutEffect(()=>{
+    if(!compactLayoutAnchor)return;
+    compactLayoutAnchor.current=rememberAnchor;
+    return()=>{compactLayoutAnchor.current=null;};
+  },[compactLayoutAnchor,rememberAnchor]);
   useMotionValueEvent(densityScale,'change',value=>{
     const stage=scroll.current?.querySelector<HTMLElement>('.fms-photo-virtual');
     if(stage)stage.style.transform=value===1?'':`scale(${value})`;
@@ -882,7 +939,7 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
   },[transport,workspace.id,props.toastQueue,t]);
   const refresh = ()=>setBulkRefresh(true);
   const canWrite = pages[0]?.canWrite===true && workspace.permissions?.write!==false;
-  const canUpload = workspace.permissions?.['uploads.create']!==false && (pages[0]?.canWrite ?? workspace.role !== 'viewer') && (query.view==='files'||query.view==='photos');
+  const canUpload = workspace.permissions?.['uploads.create']!==false && workspace.permissions?.write!==false && (pages[0]?.canWrite ?? workspace.role !== 'viewer') && (query.view==='files'||query.view==='photos');
   const canSelect = canWrite&&!!transport.bulk&&props.mode!=='picker';
   const pickerChoice=props.pickerChoice;
   const selectedCount=pickerChoice?.selection.size??selection.size;
@@ -1006,9 +1063,14 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
   useEffect(()=>{clipboardAlive.current=true;return()=>{clipboardAlive.current=false;};},[]);
   const shortcutUploadTarget=useRef({workspace:workspace.id,parent:query.parent});
   shortcutUploadTarget.current={workspace:workspace.id,parent:query.parent};
-  const uploadClipboardFiles=(files:File[])=>{
+  const uploadFiles=(files:File[])=>{
     if(!files.length||!canUpload||props.upload?.enabled===false||navigationPending)return false;
-    if(props.pickerMimeTypes?.length&&files.some(file=>!props.pickerMimeTypes!.includes(file.type))){setError(t.clipboardUnavailable);return false;}
+    const mimeTypes = props.mode === 'picker' ? props.pickerMimeTypes : null;
+    if (mimeTypes?.length && files.some(file => !mimeTypes.some(type =>
+      type === file.type || (type.endsWith('/*') && file.type.startsWith(type.slice(0, -1)))))) {
+      setError(t.pickerUploadType);
+      return false;
+    }
     const target={workspaceId:workspace.id,parentId:query.parent};
     if(queue){queue.enqueue(files,target);}
     else{
@@ -1029,7 +1091,7 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
 
     const dispose=[
       shortcuts.register('upload',()=>input.current?.click(),()=>ready()&&canUpload&&props.upload?.enabled!==false),
-      shortcuts.register('newFolder',()=>setFolderDialog(true),()=>ready()&&canWrite&&workspace.permissions?.['folders.create']!==false&&query.view==='files'),
+      shortcuts.register('newFolder',()=>setFolderDialog(true),()=>props.mode!=='picker'&&ready()&&canWrite&&workspace.permissions?.['folders.create']!==false&&query.view==='files'),
       shortcuts.register('selectAll',()=>{if(pickerChoice)pickerChoice.selectLoaded(items);else selectLoaded();},()=>ready()&&(canSelect||pickerChoice?.enabled===true)),
       shortcuts.register('clearSelection',()=>{if(pickerChoice)pickerChoice.clear();else setSelection(new Map());},()=>ready()&&selectedCount>0),
       shortcuts.register('copyImage',()=>{
@@ -1037,11 +1099,11 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
         const controller=new AbortController();controllers.current.add(controller);
         void copyImageToClipboard(transport.contentUrl(workspace.id,entry.id,true,entry.versionId??undefined),limits,controller.signal).then(()=>{if(!controller.signal.aborted)props.toastQueue?.add({title:t.clipboardCopied,variant:'success'},{timeout:3000});}).catch(reason=>{if(!controller.signal.aborted)fail(reason);}).finally(()=>{controllers.current.delete(controller);clipboardCopyBusy.current=false;});
       },()=>ready()&&clipboard!==false&&clipboard.copyImages!==false&&workspace.permissions?.['files.download']!==false&&selected()!==null),
-      shortcuts.register('pasteFiles',()=>{const destination=shortcutUploadTarget.current;void readClipboardFiles(limits).then(files=>{if(clipboardAlive.current&&canPaste()&&shortcutUploadTarget.current.workspace===destination.workspace&&shortcutUploadTarget.current.parent===destination.parent)uploadClipboardFiles(files);}).catch(reason=>{if(clipboardAlive.current)fail(reason);});},canPaste),
+      shortcuts.register('pasteFiles',()=>{const destination=shortcutUploadTarget.current;void readClipboardFiles(limits).then(files=>{if(clipboardAlive.current&&canPaste()&&shortcutUploadTarget.current.workspace===destination.workspace&&shortcutUploadTarget.current.parent===destination.parent)uploadFiles(files);}).catch(reason=>{if(clipboardAlive.current)fail(reason);});},canPaste),
     ];
     const paste=(event:ClipboardEvent)=>{
       if(!canPaste()||!event.clipboardData)return false;
-      try{const files=clipboardFiles(event.clipboardData,limits);if(!files.length)return false;return uploadClipboardFiles(files);}catch(reason){fail(reason);return true;}
+      try{const files=clipboardFiles(event.clipboardData,limits);if(!files.length)return false;return uploadFiles(files);}catch(reason){fail(reason);return true;}
     };
     shortcuts.onPaste=paste;
     return()=>{dispose.forEach(fn=>fn());if(shortcuts.onPaste===paste)shortcuts.onPaste=undefined;};
@@ -1056,6 +1118,7 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
       setBulkRefresh(true);
     }
   };
+  const [fileMutation, setFileMutation] = useState<{entry: Entry; workspace: string; operation: 'duplicate' | 'replace'} | null>(null);
   const entryActions = useMemo<EntryActionHandlers>(() => ({
     downloadFolders:!!transport.archiveUrl,
     inspect: setInspect,
@@ -1067,11 +1130,17 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
       const url = props.previewLink?.(entry);
       if (url) void navigator.clipboard?.writeText(url).catch(reason => setError(errorText(reason)));
     }} : {}),
+    ...(canWrite && props.mode !== 'picker' && workspace.permissions?.['uploads.create'] !== false ? {
+      ...(transport.replaceFile && workspace.permissions?.['files.update'] !== false
+        ? {replaceFile: (entry: Entry) => setFileMutation({entry, workspace: workspace.id, operation: 'replace'})} : {}),
+      ...(transport.duplicateFile && workspace.permissions?.['files.download'] !== false
+        ? {duplicateFile: (entry: Entry) => setFileMutation({entry, workspace: workspace.id, operation: 'duplicate'})} : {}),
+    } : {}),
     ...(canWrite && workspace.permissions?.['files.optimize']!==false && transport.optimize ? {optimize: (entry: Entry) => {
       setOptimizationError('');
       setOptimization({entry, prune: false});
     }} : {}),
-  }), [canWrite, changed, props.previewLink, transport, workspace.id, workspace.permissions]);
+  }), [canWrite, props.mode, props.previewLink, transport, workspace.id, workspace.permissions]);
   const bulkCompleted = (updated:Entry[],parent:string|null)=>{
     libraryRevision.current++;
     const remove = bulkOperation!=='move'||(query.view==='files'&&parent!==query.parent);
@@ -1091,7 +1160,7 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
   };
   const assistantDock=useAssistantPreview();
   const dockButton=(label:string,icon:typeof Add01Icon,press:()=>void)=><Tooltip delay={300}><Button isIconOnly variant="ghost" aria-label={label} onPress={press}><Icon icon={icon} size={24}/></Button><Tooltip.Content UNSTABLE_portalContainer={portalContainer}>{label}</Tooltip.Content></Tooltip>;
-  const libraryDock=<>{canUpload&&props.upload?.enabled!==false&&<LibraryCreateOverlay portal={portalContainer} t={t} upload={()=>input.current?.click()} folder={()=>setFolderDialog(true)} note={!props.pickerMimeTypes&&transport.createNote&&workspace.permissions?.['notes.create']!==false?()=>setNoteDialog({entry:null}):undefined}/>}{dockButton(t.search,Search01Icon,()=>{if(props.onSearch)props.onSearch();else{const root=portalContainer.getRootNode() as Document|ShadowRoot;root.querySelector<HTMLInputElement>('.fms-header-search input')?.focus();}})}{assistantDock.enabled&&<><span role="separator" aria-orientation="vertical" className="fms-preview-action-separator"/><AssistantToggle locale={props.locale??'en'}/></>}</>;
+  const libraryDock=<>{canUpload&&props.upload?.enabled!==false&&<LibraryCreateOverlay portal={portalContainer} t={t} upload={()=>input.current?.click()} folder={()=>setFolderDialog(true)} note={!props.pickerMimeTypes&&transport.createNote&&workspace.permissions?.['notes.create']!==false?()=>setNoteDialog({entry:null}):undefined}/>}{dockButton(t.search,Search01Icon,()=>{if(props.onSearch)props.onSearch();else{const root=portalContainer.getRootNode() as Document|ShadowRoot;root.querySelector<HTMLInputElement>('.fms-header-search input')?.focus();}})}{assistantDock.enabled&&<><span role="separator" aria-orientation="vertical" className="fms-preview-action-separator"/><AssistantToggle/></>}</>;
   const selectionBar=(canSelect||pickerChoice?.enabled)&&selectedCount>0?<SelectionBar label={t.selection} count={t.selectedCount.replace('{count}',new Intl.NumberFormat(props.locale).format(selectedCount))} portal={portalContainer} actions={[
       ...(pickerChoice?[]:query.view==='trash'?[{id:'restore',label:t.restore,icon:Undo02Icon,run:()=>setBulkOperation('restore')}]:[
         ...(workspace.permissions?.['files.download']!==false&&transport.archiveUrl?[{id:'download',label:t.download,icon:Download01Icon,run:()=>{window.location.href=transport.archiveUrl!(workspace.id,[...selection.keys()]);}}]:[]),
@@ -1104,14 +1173,22 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
     ] satisfies SelectionAction[]}/>:null;
 
   return <PersistentActionDock content={libraryDock} width={12+(canUpload&&props.upload?.enabled!==false?46:0)+40+(assistantDock.enabled?53:0)} label={t.previewActions} enabled={props.mode!=='picker'&&props.previewActions!==false&&!dragMoveItems}>
-    {props.actionSlot&&createPortal(canUpload&&!(props.mode==='picker'&&props.upload?.enabled===false)?<div className="fms-creation-gate" inert={navigationPending} aria-busy={navigationPending}><LibraryCreationActions portal={portalContainer} t={t} upload={props.upload?.enabled!==false?()=>input.current?.click():undefined} uploadFolder={queue&&props.upload?.enabled!==false&&props.upload?.allowFolders!==false?()=>folderInput.current?.click():undefined} createFolder={()=>setFolderDialog(true)} note={!props.pickerMimeTypes&&transport.createNote&&workspace.permissions?.['notes.create']!==false?()=>setNoteDialog({entry:null}):undefined}/></div>:null,props.actionSlot)}
+    {props.actionSlot && createPortal(canUpload ? (
+      props.mode === 'picker'
+        ? props.upload?.enabled !== false && <Button size="sm" variant="tertiary" className="fms-soft-action" isDisabled={navigationPending || uploading} onPress={() => input.current?.click()}><Icon icon={Upload04Icon}/>{t.upload}</Button>
+        : <div className="fms-creation-gate" inert={navigationPending} aria-busy={navigationPending}><LibraryCreationActions portal={portalContainer} t={t} upload={props.upload?.enabled!==false?()=>input.current?.click():undefined} uploadFolder={queue&&props.upload?.enabled!==false&&props.upload?.allowFolders!==false?()=>folderInput.current?.click():undefined} createFolder={()=>setFolderDialog(true)} note={!props.pickerMimeTypes&&transport.createNote&&workspace.permissions?.['notes.create']!==false?()=>setNoteDialog({entry:null}):undefined}/></div>
+    ) : null, props.actionSlot)}
     {!isPhotos&&props.titleCountSlot&&createPortal(<span title={t.loadedItems.replace('{count}',new Intl.NumberFormat(props.locale).format(items.length))} aria-label={t.loadedItems.replace('{count}',new Intl.NumberFormat(props.locale).format(items.length))}>{t.loadedItems.replace('{count}',new Intl.NumberFormat(props.locale).format(items.length))}</span>,props.titleCountSlot)}
     {!isPhotos&&props.toolSlot&&createPortal(<>
       {(canSelect&&items.some(item=>item.readOnly!==true)||pickerChoice?.enabled&&pickerChoice.limit>1&&items.some(item=>item.kind==='file'&&item.versionId))&&<Tooltip delay={300}><Button isIconOnly variant="tertiary" size="sm" className="fms-select-loaded" aria-label={t.selectLoaded} isDisabled={navigationPending||(pickerChoice?pickerSelectionFull:selection.size>=MAX_BULK_ITEMS)} onPress={pickerChoice?()=>pickerChoice.selectLoaded(items):selectLoaded}><Icon icon={TickDouble02Icon} size={19}/></Button><Tooltip.Content UNSTABLE_portalContainer={portalContainer}>{t.selectLoaded}</Tooltip.Content></Tooltip>}
 
       {props.sorter}<LayoutControl layout={layout} onChange={value=>{rememberAnchor();setLayout(value);}} portal={portalContainer} t={t}/>
     </>,props.toolSlot)}
-    <input ref={input} type="file" hidden multiple accept={props.accept} onChange={event=>{const files=Array.from(event.target.files??[]);event.target.value='';if(!files.length||!canUpload||props.upload?.enabled===false)return;if(queue){try{queue.enqueue(files,{workspaceId:workspace.id,parentId:query.parent});}catch(error){setError(errorText(error));}}else{const controller=new AbortController();controllers.current.add(controller);setUploading(true);void (async()=>{for(const file of files){setUploadState(`${t.uploading} · ${file.name}`);await transport.upload(workspace.id,query.parent,file,randomId(),controller.signal);}await load('next',null,true);})().catch(e=>setError(errorText(e))).finally(()=>{controllers.current.delete(controller);setUploading(false);setUploadState('');});}}}/>
+    <input ref={input} type="file" hidden multiple accept={props.accept} onChange={event => {
+      const files = Array.from(event.target.files ?? []);
+      event.target.value = '';
+      try {uploadFiles(files);} catch (error) {setError(errorText(error));}
+    }}/>
     <input ref={folderInput} type="file" hidden multiple {...{webkitdirectory:''}} onChange={event=>{const files=Array.from(event.target.files??[]);event.target.value='';if(queue&&canUpload&&props.upload?.enabled!==false&&props.upload?.allowFolders!==false)try{queue.enqueue(files,{workspaceId:workspace.id,parentId:query.parent});}catch(error){setError(errorText(error));}}}/>
     {selectionBar&&(props.selectionSlot?createPortal(selectionBar,props.selectionSlot):selectionBar)}
     {workspace.backgroundArchives&&archiveJobs.length>0&&<section aria-label={t.archiveJobs} className="fms-upload-status"><strong>{t.archiveJobs}</strong>{archiveJobs.map(job=><span key={job.id}> {job.state==='ready'?t.archiveReady:job.state==='failed'?t.archiveFailed:job.state==='processing'?t.archiveProcessing:t.archiveQueued}{job.state==='ready'&&transport.archiveResultUrl&&<> · <a href={transport.archiveResultUrl(workspace.id,job.id)}>{t.download}</a></>}</span>)}</section>}
@@ -1119,7 +1196,7 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
     {error && <div className="fms-error fms-inline-error" role="alert">{error}<Button size="sm" variant="tertiary" onPress={() => void load('next', null, true)}>{t.retry}</Button></div>}
     {dragCount>0&&<div ref={moveDropBar} className="fms-move-drop-bar" role="status">{t.dropToMove}</div>}
     <motion.div layoutScroll ref={node=>{contentStart.current=node;if(!props.scrollViewport)ownScroll.current=node;}} className={`fms-scroll ${isPhotos?'fms-photos-scroll':'is-'+layout}`} aria-label={t.library} aria-busy={navigationPending||loading} tabIndex={0}>
-      {navigationPending||items.length === 0 ? <div className="fms-centered">{navigationPending||loading ? <><Spinner/><span role="status">{t.loading}</span></> : <><span className="fms-empty-icon"><Icon icon={query.view === 'photos' ? Image01Icon : Folder01Icon} size={52}/></span><h2>{query.search || query.view !== 'files' ? t.noResults : t.empty}</h2>{query.view==='files'&&!query.search&&<p className="fms-muted">{workspace.kind==='application'?t.applicationFilesEmpty:t.emptyHint}</p>}</>}</div> : <div className={isPhotos?'fms-photo-canvas':'fms-virtual'} style={{height:virtualizer.getTotalSize(),'--fms-columns':columns} as CSSProperties}>
+      {navigationPending||items.length === 0 ? <div className="fms-centered">{navigationPending||loading ? <><Spinner/><span role="status">{t.loading}</span></> : <><span className="fms-empty-icon"><Icon icon={query.view === 'photos' ? Image01Icon : Folder01Icon} size={52}/></span><h2>{query.search || query.view !== 'files' ? t.noResults : props.mode==='picker'?t.pickerEmpty:t.empty}</h2>{query.view==='files'&&!query.search&&<p className="fms-muted">{workspace.kind==='application'?t.applicationFilesEmpty:props.mode==='picker'?t.pickerEmptyHint:t.emptyHint}</p>}</>}</div> : <div className={isPhotos?'fms-photo-canvas':'fms-virtual'} style={{height:virtualizer.getTotalSize(),'--fms-columns':columns} as CSSProperties}>
         {isPhotos&&visible.map(row=>{const group=rowEntries[row.index];return group?.label!==undefined?<h2 className="fms-photo-period" data-photo-heading={group.key} key={group.key} style={{top:row.start-scrollMargin}}>{group.label}</h2>:null;})}
         <div className={isPhotos?'fms-photo-virtual':'fms-entry-layer'} style={isPhotos?{height:'100%','--fms-columns':columns} as CSSProperties:undefined}>
         {visible.flatMap(row=>{
@@ -1164,11 +1241,24 @@ function Library(props: AppProps & {selectionSlot?:HTMLDivElement|null;pickerPre
         }}>{optimizing ? <Spinner size="sm"/> : t.optimize}</Button></Modal.Footer>
       </Modal.Dialog></Modal.Container>
     </Modal.Backdrop></Modal>
+    {fileMutation?.workspace === workspace.id && <FileMutationDialog
+      entry={fileMutation.entry} operation={fileMutation.operation} workspace={workspace.id} portal={portalContainer} transport={transport} t={t}
+      onClose={() => setFileMutation(null)}
+      onSaved={entry => {
+        if (fileMutation.operation === 'replace') {
+          changed(entry);
+          setPreview(current => current?.entry.id === entry.id ? {...current, entry} : current);
+        }
+        setFileMutation(null);
+        setBulkRefresh(true);
+        props.toastQueue?.add({title: t.saved, variant: 'success'});
+      }}
+    />}
     {shareEntries&&transport.management&&<ShareDialog workspace={workspace.id} entries={shareEntries} {...(props.user?.name?{actor:{name:props.user.name,owner:workspace.role==='owner'}}:{})} guestUploads={workspace.guestUploads===true} transport={transport.management} portal={portalContainer} locale={props.locale??'en'} onClose={()=>setShareEntries(null)}/>}
     {folderDialog&&<CreateDestinationDialog workspace={workspace.id} transport={transport} t={t} portal={portalContainer} parent={query.parent} path={props.folderPath??[]} onClose={()=>setFolderDialog(false)} onCreated={async()=>{await load('next',null,true);setFolderDialog(false);}}/>}
     {bulkOperation&&canSelect&&<BulkDialog operation={bulkOperation} items={[...selection.values()]} workspace={workspace.id} transport={transport}
       portal={portalContainer} t={t} onPending={(ids,pending)=>setPendingMoves(previous=>{const next=new Set(previous);for(const id of ids){if(pending)next.add(id);else next.delete(id);}return next;})} onClose={()=>setBulkOperation(null)} onComplete={bulkCompleted} moveSubmit={(parent,signal)=>moveItems([...selection.values()],parent,signal)}/>}
-    {noteDialog&&<NoteComposer workspace={workspace.id} parent={query.parent} entry={noteDialog.entry} transport={transport} portal={portalContainer} pl={props.locale==='pl'} editable={canWrite&&workspace.permissions?.[noteDialog.entry?'notes.update':'notes.create']!==false} onClose={()=>{setNoteDialog(null);onPreviewRoute(null,true);displayedFile.current=null;}} onSaved={entry=>{setNoteDialog(null);onPreviewRoute(null,true);displayedFile.current=null;void load('next',null,true);}}/>}
+    {noteDialog&&<NoteComposer workspace={workspace.id} parent={query.parent} entry={noteDialog.entry} transport={transport} portal={portalContainer} editable={canWrite&&workspace.permissions?.[noteDialog.entry?'notes.update':'notes.create']!==false} onClose={()=>{setNoteDialog(null);onPreviewRoute(null,true);displayedFile.current=null;}} onSaved={entry=>{setNoteDialog(null);onPreviewRoute(null,true);displayedFile.current=null;void load('next',null,true);}}/>}
     {props.mode==='picker' ? (props.pickerPreviewLayer&&<FilePreview anchor={preview} workspace={workspace.id} query={query}
       options={{...props,comments:false,previewActions:false}} inlineTarget={props.pickerPreviewLayer} portal={portalContainer} t={t}
       pickerSelect={pickerChoice?.enabled?(entry=>pickerChoice.toggle(entry,true)):undefined} pickerSelection={pickerChoice?.selection}
@@ -1218,7 +1308,7 @@ const EntryCard = memo(function EntryCard({entry,t,layout,open,actions,portal,to
       </div>
       <div className="fms-card-caption">
         <strong title={fileNameParts(entry).title}>{fileNameParts(entry).title}</strong>
-        <span>{processing?t.processingVideo:folder?[t.folder,entry.sourceLabel].filter(Boolean).join(' · '):entry.mediaType==='note'?'Note':fileCaption(entry)||t.document}</span>
+        <span>{processing?t.processingVideo:folder?[t.folder,entry.sourceLabel].filter(Boolean).join(' · '):entry.mediaType==='note'?t.noteNote:fileCaption(entry)||t.document}</span>
       </div>
       {layout==='list'&&<time>{new Date(entry.updatedAt).toLocaleDateString()}</time>}
     </Button>

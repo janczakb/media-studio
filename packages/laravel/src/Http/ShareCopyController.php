@@ -64,6 +64,6 @@ final class ShareCopyController
             fclose($temp);
         }
 
-        return redirect($shares->url($token))->with('media-studio-share-success', 'The file was copied to your workspace.');
+        return redirect($shares->url($token))->with('media-studio-share-success', __('media-studio::pages.file_copied'));
     }
 }

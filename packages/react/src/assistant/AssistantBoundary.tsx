@@ -1,3 +1,4 @@
+import {useStudioLocalization} from '../workspace-i18n';
 import {defaultCharacter,normalizeCharacter} from '../characters/model';
 import type {AssistantProfile,AssistantAction} from './contracts';
 import {Button} from '@heroui/react';
@@ -42,9 +43,10 @@ export function AssistantBoundary({children,configuration,transport,workspace,fi
   const value=useMemo(()=>({enabled,panelWidth,setPanelWidth,profile,setProfile,open:enabled&&open,historyOpen,close:()=>setOpen(false),toggle:()=>{setStarted(true);setOpen(v=>!v);},showHistory:()=>{setStarted(true);setHistoryOpen(v=>!v);},setTarget:previewTarget}),[enabled,open,historyOpen,previewTarget,profile,setProfile,panelWidth]);
   return <AssistantContext value={value}>{children}{enabled&&started&&transport&&configuration&&workspace&&<Suspense fallback={null}><Surface key={workspace+identity} open={open} onOpen={()=>setOpen(true)} historyOpen={historyOpen} onHistoryChange={setHistoryOpen} onClose={()=>setOpen(false)} host={host} target={target??portal} preview={!!target} workspace={workspace} file={file} folder={folder} transport={transport} configuration={configuration} locale={locale} identity={identity} onMutation={onMutation} onAction={onAction} userName={userName}/></Suspense>}</AssistantContext>;
 }
-export function AssistantToggle({rail=false,locale='en'}:{rail?:boolean;locale?:string}) {
+export function AssistantToggle({rail=false}:{rail?:boolean}) {
+  const {messages:copy}=useStudioLocalization();
   const state=useContext(AssistantContext);
-  return state.enabled?<Button isIconOnly variant="ghost" size="sm" className={rail?'fms-rail-control':''} aria-label={locale==='pl'?'Rozmowy AI':'AI chats'} aria-pressed={rail?state.historyOpen:state.open} onPress={rail?state.showHistory:state.toggle}><>{rail?<Icon icon={BubbleChatSparkIcon} size={24} strokeWidth={1.5}/>:<Suspense fallback={null}><AgentGlyph config={state.profile.character??defaultCharacter} size={28} animate={false} label={state.profile.name}/></Suspense>}</></Button>:null;
+  return state.enabled?<Button isIconOnly variant="ghost" size="sm" className={rail?'fms-rail-control':''} aria-label={copy.assistantAIChats} aria-pressed={rail?state.historyOpen:state.open} onPress={rail?state.showHistory:state.toggle}><>{rail?<Icon icon={BubbleChatSparkIcon} size={24} strokeWidth={1.5}/>:<Suspense fallback={null}><AgentGlyph config={state.profile.character??defaultCharacter} size={28} animate={false} label={state.profile.name}/></Suspense>}</></Button>:null;
 }
 export function AssistantPreviewSlot(){const state=useContext(AssistantContext);return state.enabled?<div ref={state.setTarget} className="fms-assistant-preview-slot"/>:null;}
 

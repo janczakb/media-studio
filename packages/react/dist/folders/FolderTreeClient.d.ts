@@ -21,6 +21,8 @@ export interface FolderTreeSnapshot {
 }
 export interface FolderTreeOptions {
     pageSize?: number;
+    /** UI boundary for a scoped picker; server selection authorization is separate. */
+    scopeRoot?: string | undefined;
     /** Idle response pages. Expanded outlines remain resident within branch/window limits. */
     cachedPages?: number;
     concurrency?: number;
@@ -45,6 +47,7 @@ export declare class FolderTreeClient {
     private pageSize;
     private cachedPages;
     private concurrency;
+    readonly scopeRoot: string | undefined;
     constructor(workspace: string, browse: StudioTransport['browse'], options?: FolderTreeOptions);
     subscribe: (listener: () => void) => () => void;
     getSnapshot: () => FolderTreeSnapshot;
@@ -85,7 +88,7 @@ export declare class FolderTreeClient {
     destroy(): void;
 }
 /** Observe successful writes at the transport boundary, including custom transports. */
-export declare function createFolderTreeTransport(source: StudioTransport, options?: FolderTreeOptions): {
+export declare function createFolderTreeTransport(source: StudioTransport, options?: FolderTreeOptions | ((workspace: string) => FolderTreeOptions)): {
     tree: (workspace: string) => FolderTreeClient;
     transport: StudioTransport;
     destroy(): void;

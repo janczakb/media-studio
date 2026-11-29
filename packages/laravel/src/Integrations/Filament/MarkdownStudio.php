@@ -22,8 +22,15 @@ final class MarkdownStudio
         ?string $stylesheetUrl = null,
         ?array $acceptedMimeTypes = StudioPicker::INLINE_IMAGE_MIMES,
         bool $allowUpload = true,
+        ?\Closure $configurePicker = null,
     ): MarkdownEditor {
         $acceptedMimeTypes = StudioPicker::normalizeMimeTypes($acceptedMimeTypes);
+
+        $picker = StudioPicker::make('reference')->hiddenLabel()
+            ->studio($workspace, $moduleUrl, $stylesheetUrl)
+            ->acceptedMimeTypes($acceptedMimeTypes)->allowUpload($allowUpload)
+            ->suggestEditorAlt($workspace)->required();
+        $configurePicker?->__invoke($picker);
 
         return $editor
             ->extraAlpineAttributes([
@@ -40,19 +47,13 @@ final class MarkdownStudio
                         'x-on:click.capture' => self::captureScript($editor),
                     ])
                     ->schema([
-                        StudioPicker::make('reference')
-                            ->hiddenLabel()
-                            ->studio($workspace, $moduleUrl, $stylesheetUrl)
-                            ->acceptedMimeTypes($acceptedMimeTypes)
-                            ->allowUpload($allowUpload)
-                            ->suggestEditorAlt($workspace)
-                            ->required(),
+                        $picker,
                         Grid::make(2)->schema([StudioPicker::renditionField($workspace, $acceptedMimeTypes),
                             TextInput::make('alt')->label(__('media-studio::editor.alt'))->maxLength(1000)]),
                     ])
-                    ->action(function (array $data) use ($editor, $workspace, $acceptedMimeTypes): void {
+                    ->action(function (array $data) use ($editor, $picker): void {
                         abort_if($editor->isDisabled(), 403);
-                        $file = StudioPicker::resolveSelection($workspace, $data, $acceptedMimeTypes);
+                        $file = $picker->resolveSelectedReference($data);
                         $alt = Validator::make($data, ['alt' => ['nullable', 'string', 'max:1000']])->validate()['alt'] ?? '';
                         $image = StudioPicker::isInlineImage($file['mimeType']);
                         $label = self::escapeLabel($image ? $alt : $file['name']);

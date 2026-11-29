@@ -5,6 +5,7 @@ interface Props {
     workspace: string;
     options: StudioOptions;
     portal: HTMLDivElement;
+    dockTarget: HTMLDivElement | null;
     t: Messages;
     editing: boolean;
     closing?: boolean;
@@ -25,5 +26,5 @@ interface Props {
     onChanged: (entry: Entry) => void;
     onEditing: (editing: boolean) => void;
 }
-export declare function PreviewTools({ entry, workspace, options, portal, t, editing, closing, canTrash, showTrash, canDownload, canComments, commentsActive, onDownload, onComments, canDraw, drawingReady, annotationsVisible, hasAnnotations, onDraw, onToggleAnnotations, onTrash, onChanged, onEditing }: Props): import("react/jsx-runtime").JSX.Element;
+export declare function PreviewTools({ entry, workspace, options, portal, dockTarget, t, editing, closing, canTrash, showTrash, canDownload, canComments, commentsActive, onDownload, onComments, canDraw, drawingReady, annotationsVisible, hasAnnotations, onDraw, onToggleAnnotations, onTrash, onChanged, onEditing }: Props): import("react/jsx-runtime").JSX.Element;
 export {};

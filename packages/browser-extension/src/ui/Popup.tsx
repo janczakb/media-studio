@@ -25,7 +25,6 @@ export function Popup() {
   const [source, setSource] = useState('');
   const [allowed, setAllowed] = useState(false);
   const t = words(snapshot?.preferences.locale ?? 'en');
-  const pl = snapshot?.preferences.locale === 'pl';
   const p = snapshot?.preferences;
 
   useEffect(() => {
@@ -121,7 +120,7 @@ export function Popup() {
   </main>;
 
   return <main className="fc-menu" aria-label={t.title}>
-    {showBoard && row(pl ? 'Zapisz tablicę' : 'Save board’s images', Folder01Icon, () => void run('board'))}
+    {showBoard && row(t.popuSaveBoardSImages, Folder01Icon, () => void run('board'))}
     {row(t.bookmark, Link01Icon, bookmark, 'bookmark')}
     {row(t.collect, Image01Icon, () => void run('collect'), 'collect')}
     <hr/>
@@ -131,12 +130,12 @@ export function Popup() {
     <hr/>
     <div className="fc-menu-drag"><Icon icon={Cursor02Icon} size={16}/><span>{t.drag}</span>
       <Dropdown>
-        <Button className="fc-menu-status" size="sm" variant="ghost" isDisabled={!source} aria-label={t.drag}>{enabled ? (pl ? 'Włączone' : 'Enabled') : t.off}<Icon icon={ArrowDown01Icon} size={12}/></Button>
+        <Button className="fc-menu-status" size="sm" variant="ghost" isDisabled={!source} aria-label={t.drag}>{enabled ? (t.popuEnabled) : t.off}<Icon icon={ArrowDown01Icon} size={12}/></Button>
         <Dropdown.Popover placement="bottom end">
           <Dropdown.Menu aria-label={t.drag} onAction={key => void drag(String(key))}>
-            <Dropdown.Item id="enable">{pl ? 'Włącz w tej witrynie' : 'Enable on this website'}</Dropdown.Item>
-            <Dropdown.Item id="page">{pl ? 'Wyłącz na tej stronie' : 'Disable on this page'}</Dropdown.Item>
-            <Dropdown.Item id="host">{pl ? 'Wyłącz w tej domenie' : 'Disable on this domain'}</Dropdown.Item>
+            <Dropdown.Item id="enable">{t.popuEnableOnThisWebsite}</Dropdown.Item>
+            <Dropdown.Item id="page">{t.popuDisableOnThisPage}</Dropdown.Item>
+            <Dropdown.Item id="host">{t.popuDisableOnThisDomain}</Dropdown.Item>
           </Dropdown.Menu>
         </Dropdown.Popover>
       </Dropdown>

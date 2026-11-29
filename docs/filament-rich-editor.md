@@ -40,6 +40,7 @@ alternative text for an image, choose **Original** or an available generated ima
 | `acceptedMimeTypes` | Supported inline images. Use exact types or a category pattern such as image/*. Pass null to allow other files as links. |
 | `allowUpload` | True. Set false to browse and insert existing files only. Native editor attachment controls are configured separately. |
 | `imageSizes` | (max-width: 768px) 100vw, 1000px. Set this to match the rendered content width. |
+| `configurePicker` | Optional closure receiving `StudioPicker`; configure shared navigation, folder scopes, preview options and remembered locations. |
 | `persistAttachmentIds` | False. Enable durable Studio attachment IDs and use the plugin when rendering saved content. |
 
 ### Choose existing images only
@@ -123,3 +124,11 @@ renderer might strip or display as text.
 
 See [Editor access, versions and retention](/filament-editors#access-and-retention)
 for storage, publishing and usage registration.
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

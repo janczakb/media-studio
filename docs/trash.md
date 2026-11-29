@@ -9,6 +9,8 @@ Use Trash to review and restore removed entries. Workspace removal has a separat
 
 **Deleted files** shows managed files and folders in the workspace trash. Filter by item type, deletion date, or your own actions. **Restorations** shows who restored an item and when. Items can be restored while they remain in the trash. Nonempty managed folders are processed as durable operations. The selected folder disappears immediately from the library; bounded discovery validates the subtree before one atomic SQL transition. Failure restores its visibility without publishing a partial deletion. Storage originals remain intact in trash. Other writes in that workspace are temporarily fenced during preparation; reads remain available.
 
+Files with a ready thumbnail show it in the Trash list. The browser loads only the saved thumbnail through an authenticated workspace route. A file icon appears when no thumbnail is available. Permanent cleanup stops thumbnail access, and restoring the file returns it to ordinary library thumbnail delivery.
+
 Trashing deletes every share/publish link directly containing an affected entry, including links to descendants. A selection link containing both removed and remaining files is deleted as a whole. Restore never revives deleted links. Shared archive downloads are invalidated; object receipts remain for asynchronous cleanup. Private original/preview/download requests recheck the current entry state. Existing links to already-trashed entries are denied immediately and removed by bounded maintenance.
 
 Permanent deletion is opt-in. To keep deleted items for 30 days and send cleanup work to a dedicated queue, add these settings to `config/media-studio.php`.

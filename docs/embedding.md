@@ -20,7 +20,7 @@ const studio = mountMediaStudio(document.querySelector('#media-library'), {
     locale: 'en',
     user: {name: 'Alex Editor', avatarUrl: '/avatars/alex.webp'},
     onThemeChange: theme => console.log('Selected appearance:', theme),
-    branding: {logoUrl: '/brand.svg', logoLabel: 'My application'},
+    branding: {logoUrl: '/brand.svg', logoLabel: 'Back to my application', logoHref: '/admin'},
 });
 
 // Dispose when the host page or dialog is removed.
@@ -128,8 +128,10 @@ opens over the content, preserving room for the library.
 
 `navigation: false` hides the primary icon rail. `header: false` on a page removes
 the shared search/account header. When a panel is enabled without the header, Studio keeps a compact mobile
-opening control so the panel remains reachable. Picker mode always uses the dedicated navigation-free
-layout, regardless of page settings.
+opening control so the panel remains reachable. Picker mode has its own layout. Set
+`layout.picker` to `compact` for a single-column picker, `folders` for folder
+navigation or `workspaces` for the workspace and folder sidebar. See
+[Picker navigation](/filament-picker-navigation) for the corresponding PHP options.
 
 ## Document previews
 

@@ -43,7 +43,12 @@ time zone are independent: changing language does not change a file timestamp.
 Studio resolves regional/script catalogs and the base language, then uses English
 for omitted keys. A custom `de-DE` catalog can override `de`; neither requires
 editing package source. Invalid non-string overrides do not replace valid fallback
-strings. A selected language does not imply every surface has been translated.
+strings. The standalone sign-in screens and Filament pickers start from the Laravel
+request locale. The public collection and invitation pages use Laravel
+translations directly. The character creator and note editor use the same React
+catalog as Studio. The embedded note frame receives the active catalog and updates
+its controls when the language changes, while the document stays open. The
+browser extension uses its own language setting and catalogs.
 
 Shipped catalogs are separate `studio-locale-<code>.js` assets. Emoji datasets use
 `emoji-data-<code>.js` for the 28 languages included with the pinned emoji package;

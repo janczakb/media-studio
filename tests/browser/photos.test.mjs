@@ -97,6 +97,24 @@ test('Photos uses real HeroUI media/timeline controls and preserves query scope 
   } finally {await page.close();}
 });
 
+test('video badges stay square and centered when changing the Photos layout', async () => {
+  const {page, errors} = await preview({reduced: true});
+  try {
+    const badge = page.locator('[data-photo-id="photo-0"] .fms-photo-video');
+    for (const aspect of ['Original proportions', 'Square grid']) {
+      await page.getByRole('radio', {name: aspect, exact: true}).click();
+      await expect(badge).toBeVisible();
+      await expect(badge).toHaveCSS('border-top-left-radius', '6px');
+      assert.deepEqual(await badge.evaluate(element => {
+        const badge = element.getBoundingClientRect();
+        const icon = element.querySelector('svg').getBoundingClientRect();
+        return [badge.width, badge.height, icon.width, icon.height, icon.left-badge.left, icon.top-badge.top];
+      }), [24, 24, 16, 16, 4, 4]);
+    }
+    assert.deepEqual(errors, []);
+  } finally {await page.close();}
+});
+
 test('zoom controls preserve image DOM, aspect choice and reduced-motion behavior without fetching originals', async () => {
   const {page, errors} = await preview({reduced: true});
   try {

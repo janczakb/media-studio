@@ -77,6 +77,10 @@ declare const _default: {
     team: string;
     youAreTheOnlyMemberYou: string;
     sharedFilesInvitationsAndIndividualAccess: string;
+    workspaceId: string;
+    copyWorkspaceId: string;
+    workspaceIdCopied: string;
+    workspaceIdCopyFailed: string;
     workspaceName: string;
     eGCreativeStudio: string;
     clickTheFolderIconToChoose: string;

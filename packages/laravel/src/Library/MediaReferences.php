@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace UseFlex\MediaStudio\Library;
 
+use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -132,29 +133,64 @@ final class MediaReferences
     }
 
     /**
+     * Read an ordered attachment field from the usage registry.
+     *
+     * @return list<array{assetId: string, versionId: string}>
+     */
+    public function linked(Authenticatable $actor, Model $owner, string $attribute, string $workspaceId): array
+    {
+        [$ownerKey] = $this->ownerIdentity($owner, $attribute);
+        Gate::forUser($actor)->authorize('update', $owner);
+        $workspace = $this->access->resolve(Principal::fromUser($actor), $workspaceId);
+        $rows = DB::table('fms_usages as u')
+            ->join('fms_entries as e', 'e.id', '=', 'u.entry_id')
+            ->where('u.owner_key', $ownerKey)->where('u.attribute', $attribute)
+            ->orderBy('u.slot')->limit(121)
+            ->get(['u.workspace_id', 'e.public_id', 'u.version_id']);
+        abort_if($rows->count() > 120, 422, 'A Studio attachment field can contain at most 120 references.');
+
+        return $rows->map(static function (object $row) use ($workspace): array {
+            abort_unless((int) $row->workspace_id === (int) $workspace->id && $row->version_id !== null, 409,
+                'The attachment field contains references outside its configured workspace or unpinned references.');
+
+            return ['assetId' => $row->public_id, 'versionId' => $row->version_id];
+        })->all();
+    }
+
+    /**
      * Synchronize already-saved owner relationships in the caller's transaction.
      * Only registered application models are accepted; request class names are not.
      *
      * @param  list<array{assetId: string, versionId?: ?string, rendition?: string, slot: string, metadata?: array}>  $references
      */
-    public function sync(Authenticatable $actor, Model $owner, string $attribute, string $workspaceId, array $references): void
-    {
-        $alias = array_search($owner::class, config('media-studio.usage_owners', []), true);
-        abort_unless(is_string($alias) && preg_match('/\A[a-z][a-z0-9_-]{0,63}\z/', $alias) && $owner->exists, 422, 'Register a persisted usage owner model.');
-        abort_unless(preg_match('/\A[a-zA-Z][a-zA-Z0-9_.-]{0,127}\z/', $attribute), 422, 'Invalid usage attribute.');
+    public function sync(
+        Authenticatable $actor,
+        Model $owner,
+        string $attribute,
+        string $workspaceId,
+        array $references,
+        ?Closure $validateLocked = null,
+        bool $withinWorkspace = false,
+    ): void {
+        [$ownerKey, $alias, $id] = $this->ownerIdentity($owner, $attribute);
         Gate::forUser($actor)->authorize('update', $owner);
         $principal = Principal::fromUser($actor);
-        $id = (string) $owner->getKey();
-        abort_if($id === '' || strlen($id) > 191, 422, 'Invalid owner identity.');
-        $ownerKey = hash('sha256', json_encode([$alias, $id], JSON_THROW_ON_ERROR));
-        DB::transaction(function () use ($owner, $actor, $workspaceId, $principal, $references, $alias, $id, $ownerKey, $attribute): void {
+        DB::transaction(function () use ($owner, $actor, $workspaceId, $principal, $references, $alias, $id, $ownerKey, $attribute, $validateLocked, $withinWorkspace): void {
             $owner = $owner->newQuery()->whereKey($owner->getKey())->lockForUpdate()->firstOrFail();
             Gate::forUser($actor)->authorize('update', $owner);
             $workspace = $this->access->resolve($principal, $workspaceId, lock: true);
             abort_if($workspace->tree_operation_id !== null, 423, 'A folder operation is preparing. Retry linking files after it completes.');
-            $resolved = $this->resolve($principal, $workspaceId, $references);
+            $usages = DB::table('fms_usages')->where('owner_key', $ownerKey)->where('attribute', $attribute);
+            if ($withinWorkspace) {
+                abort_if((clone $usages)->where('workspace_id', '!=', $workspace->id)->exists(), 409,
+                    'The attachment field belongs to a different workspace.');
+            }
+            $resolved = $references === [] ? [] : $this->resolve($principal, $workspaceId, $references);
+            if ($validateLocked !== null) {
+                $validateLocked($resolved);
+            }
             $assetIds = array_column($resolved, 'assetId');
-            $entries = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $assetIds)->pluck('id', 'public_id');
+            $entries = $assetIds === [] ? [] : DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $assetIds)->pluck('id', 'public_id');
             $slots = [];
             $rows = [];
             foreach ($references as $i => $reference) {
@@ -165,10 +201,22 @@ final class MediaReferences
                 abort_unless(is_array($metadata) && count(array_diff(array_keys($metadata), ['alt', 'caption', 'position'])) === 0 && strlen(json_encode($metadata, JSON_THROW_ON_ERROR)) <= 4096, 422, 'Unsupported attachment metadata.');
                 $rows[] = ['workspace_id' => $workspace->id, 'entry_id' => $entries[$resolved[$i]['assetId']], 'version_id' => $reference['versionId'] ?? null, 'rendition' => $reference['rendition'] ?? null, 'owner_type' => $alias, 'owner_id' => $id, 'owner_key' => $ownerKey, 'attribute' => $attribute, 'slot' => $slot, 'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR), 'created_at' => now(), 'updated_at' => now()];
             }
-            DB::table('fms_usages')->where('owner_key', $ownerKey)->where('attribute', $attribute)->delete();
+            $usages->delete();
             if ($rows !== []) {
                 DB::table('fms_usages')->insert($rows);
             }
         }, 3);
+    }
+
+    /** @return array{string, string, string} */
+    private function ownerIdentity(Model $owner, string $attribute): array
+    {
+        $alias = array_search($owner::class, config('media-studio.usage_owners', []), true);
+        abort_unless(is_string($alias) && preg_match('/\A[a-z][a-z0-9_-]{0,63}\z/', $alias) && $owner->exists, 422, 'Register a persisted usage owner model.');
+        abort_unless(preg_match('/\A[a-zA-Z][a-zA-Z0-9_.-]{0,127}\z/', $attribute), 422, 'Invalid usage attribute.');
+        $id = (string) $owner->getKey();
+        abort_if($id === '' || strlen($id) > 191, 422, 'Invalid owner identity.');
+
+        return [hash('sha256', json_encode([$alias, $id], JSON_THROW_ON_ERROR)), $alias, $id];
     }
 }

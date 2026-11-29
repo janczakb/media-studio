@@ -5,9 +5,9 @@ workspace in your FLEX Media Studio installation.
 
 ## Ready-built downloads
 
-- [Chrome / Edge ZIP](https://github.com/janczakb/media-studio/releases/download/v0.1.0/flex-capture-chrome.zip)
-- [Firefox temporary ZIP](https://github.com/janczakb/media-studio/releases/download/v0.1.0/flex-capture-firefox.zip)
-- [Checksums](https://github.com/janczakb/media-studio/releases/download/v0.1.0/SHA256SUMS.txt)
+- [Chrome / Edge ZIP](https://github.com/janczakb/media-studio/releases/download/v0.2.0/flex-capture-chrome.zip)
+- [Firefox temporary ZIP](https://github.com/janczakb/media-studio/releases/download/v0.2.0/flex-capture-firefox.zip)
+- [Checksums](https://github.com/janczakb/media-studio/releases/download/v0.2.0/SHA256SUMS.txt)
 
 Extract the ZIP and follow INSTALL.md inside. These are unpacked/temporary distributions, not published browser-store listings.
 

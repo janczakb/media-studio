@@ -7,6 +7,8 @@ description: "Use Studio with the optional FLEX Fields rich text editor."
 
 The same plugin supports FLEX Fields' `FlexRichEditor`, which extends the native Filament editor. Studio does not replace its editing engine or upload configuration:
 
+[Find your workspace ID](/flex-fields/setup#find-your-workspace-id) before configuring the component.
+
 ```php
 use Bjanczak\FilamentFlexFields\Filament\Forms\Components\FlexRichEditor;
 use UseFlex\MediaStudio\Integrations\Filament\RichEditorStudioPlugin;
@@ -115,3 +117,11 @@ $html = RichContentRenderer::make($article->body)
 The `$studioPlugin` variable is the configured `RichEditorStudioPlugin` used by the form. The default inline types are JPEG, PNG, WebP, AVIF and GIF. Pass `acceptedMimeTypes: null` if the application deliberately supports inserting other assets as links. Native editor attachment buttons have their own configuration.
 
 See [private attachment IDs](/filament-rich-editor#persist-private-attachment-ids) for persistence and provider behavior, and [FLEX assets](/flex-fields/troubleshooting) when the integration's scripts or styles fail to load.
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

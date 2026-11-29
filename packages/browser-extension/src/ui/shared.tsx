@@ -4,8 +4,7 @@ import type {ComponentProps,ReactNode} from 'react';
 import {useEffect,useState} from 'react';
 import {send} from '../core/webextension';
 import type {Snapshot} from '../core/types';
-import en from '../locales/en';import pl from '../locales/pl';
-export const words=(locale:string)=>locale==='pl'?pl:en;
+export {words} from '../locales';
 export function Field({label,value,onChange,type='text',placeholder}:{label:string;value:string;onChange:(v:string)=>void;type?:'text'|'number'|'url';placeholder?:string}){return <TextField><Label>{label}</Label><Input variant="secondary" type={type} value={value} placeholder={placeholder} onChange={e=>onChange(e.target.value)}/></TextField>;}
 export function Choice({label,value,items,onChange,portalContainer}:{label:string;value:string;items:{id:string;name:string}[];onChange:(v:string)=>void;portalContainer?:Element}){return <Select aria-label={label} value={value||null} onChange={v=>onChange(String(v??''))}><Label>{label}</Label><Select.Trigger><Select.Value/><Select.Indicator/></Select.Trigger><Select.Popover UNSTABLE_portalContainer={portalContainer}><ListBox>{items.map(i=><ListBox.Item key={i.id} id={i.id} textValue={i.name}><Label>{i.name}</Label><ListBox.ItemIndicator/></ListBox.Item>)}</ListBox></Select.Popover></Select>;}
 export function Toggle({label,value,onChange}:{label:string;value:boolean;onChange:(v:boolean)=>void}){return <Switch isSelected={value} onChange={onChange}><Switch.Control><Switch.Thumb/></Switch.Control><Switch.Content><Label>{label}</Label></Switch.Content></Switch>;}

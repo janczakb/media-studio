@@ -49,16 +49,6 @@ declare const _default: {
     apiCreateFailed: string;
     apiSdkNotPublished: string;
     apiShowTable: string;
-    labels: string;
-    labelsHint: string;
-    labelStatus: string;
-    pending: string;
-    accepted: string;
-    rejected: string;
-    all: string;
-    accept: string;
-    reject: string;
-    noLabels: string;
     indexSearch: string;
     indexSearchHint: string;
     query: string;

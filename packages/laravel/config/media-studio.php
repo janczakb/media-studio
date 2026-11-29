@@ -24,7 +24,7 @@ return [
     ],
     'auth' => ['enabled' => false, 'registration' => false, 'prefix' => 'studio/auth', 'home' => 'studio'],
     'mail' => ['mode' => 'inherit', 'mailer' => null, 'from' => ['address' => env('FMS_MAIL_FROM_ADDRESS'), 'name' => env('FMS_MAIL_FROM_NAME', 'Media Studio')], 'smtp' => ['host' => env('FMS_SMTP_HOST'), 'port' => (int) env('FMS_SMTP_PORT', 587), 'scheme' => env('FMS_SMTP_SCHEME', 'smtp'), 'username' => env('FMS_SMTP_USERNAME'), 'password' => env('FMS_SMTP_PASSWORD')]],
-    'appearance' => ['primary_color' => '#0866ff'],
+    'appearance' => ['primary_color' => '#0866ff', 'logo_href' => null],
     'api' => ['enabled' => env('FMS_API_ENABLED', false), 'path' => 'media-studio/rest/v1', 'requests_per_minute' => 120, 'max_token_days' => 90, 'usage_cache_seconds' => 10],
     'mcp' => [
         'enabled' => false,
@@ -171,7 +171,7 @@ return [
             'schedule' => true,
         ],
     ],
-    'cache' => ['store' => null, 'prefix' => 'fms', 'catalog_ttl' => 300],
+    'cache' => ['store' => null, 'prefix' => 'fms', 'catalog_ttl' => 300, 'picker_location_ttl' => 2592000],
     'trash' => ['retention_enabled' => false, 'days' => 30, 'schedule' => true, 'tree_batch_size' => 200, 'max_objects_per_entry' => 1000, 'max_attempts' => 12, 'queue' => null, 'connection' => null],
     'browse' => ['revision' => 1, 'filters' => [], 'sorters' => [], 'tag_locales' => ['en', 'pl']],
     'principals' => [],

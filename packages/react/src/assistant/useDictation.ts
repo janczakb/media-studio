@@ -1,3 +1,4 @@
+import {useStudioLocalization} from '../workspace-i18n';
 import {useEffect,useRef,useState} from 'react';
 
 interface SpeechResult {isFinal:boolean;[index:number]:{transcript:string}}
@@ -14,18 +15,19 @@ const join=(base:string,speech:string)=>speech.trim()?[base.trimEnd(),speech.tri
 
 /** Browser speech recognition only. No MediaRecorder, audio blobs, files or Studio uploads. */
 export function useDictation(locale:string,onCommit:(value:string)=>void,onError:(message:string)=>void){
+  const {messages:copy}=useStudioLocalization();
   const [state,setState]=useState<State>('idle'),[interim,setInterim]=useState('');
   const current=useRef<Session|null>(null),handlers=useRef({onCommit,onError});handlers.current={onCommit,onError};
   const constructor=()=>{const w=window as SpeechWindow;return w.SpeechRecognition??w.webkitSpeechRecognition;};
   const supported=!!constructor()&&!!navigator.mediaDevices?.getUserMedia&&window.isSecureContext;
-  const message=(key:string)=>{const pl=locale==='pl';return key==='not-allowed'||key==='service-not-allowed'?(pl?'Zezwól przeglądarce na dostęp do mikrofonu i dyktowania.':'Allow microphone and speech recognition access in your browser.'):key==='audio-capture'?(pl?'Nie znaleziono dostępnego mikrofonu.':'No microphone is available.'):key==='no-speech'?(pl?'Nie wykryto mowy. Spróbuj ponownie.':'No speech detected. Try again.'):key==='timeout'?(pl?'Mikrofon nie uruchomił się. Spróbuj ponownie.':'The microphone did not start. Try again.'):key==='unsupported'?(pl?'Ta przeglądarka nie udostępnia dyktowania. Użyj przeglądarki z obsługą rozpoznawania mowy.':'This browser does not support dictation. Use a browser with speech recognition.'): (pl?'Usługa rozpoznawania mowy jest niedostępna. Sprawdź połączenie i spróbuj ponownie.':'Speech recognition is unavailable. Check your connection and try again.');};
+  const message=(key:string)=>{return key==='not-allowed'||key==='service-not-allowed'?(copy.dictationPermission):key==='audio-capture'?(copy.dictationNoDevice):key==='no-speech'?(copy.dictationNoSpeech):key==='timeout'?(copy.dictationTimeout):key==='unsupported'?(copy.dictationUnsupported): (copy.dictationFailed);};
   function release(s:Session){if(s.timer)clearTimeout(s.timer);if(s.flush)clearTimeout(s.flush);s.stream?.getTracks().forEach(t=>t.stop());s.source?.disconnect();s.analyser?.disconnect();if(s.audio&&s.audio.state!=='closed')void s.audio.close().catch(()=>{});s.recognition.onstart=s.recognition.onend=s.recognition.onerror=s.recognition.onresult=null;try{s.recognition.abort();}catch{};}
   function settle(s:Session,notify=true){if(s.settled)return;s.settled=true;release(s);const value=join(s.base,s.transcript);if(current.current===s){current.current=null;if(notify){setState('idle');setInterim('');if(!s.discard)handlers.current.onCommit(value);}}s.resolve?.(s.discard||s.failed?'':value);}
   function cancel(){const s=current.current;if(s){s.discard=true;settle(s);}}
   function finish():Promise<string>{const s=current.current;if(!s)return Promise.resolve('');if(s.finishPromise)return s.finishPromise;setState('stopping');s.finishPromise=new Promise(resolve=>{s.resolve=resolve;s.flush=setTimeout(()=>{s.failed=true;handlers.current.onError(message('network'));settle(s);},1800);try{s.recognition.stop();}catch{settle(s);}});return s.finishPromise;}
   async function start(base:string){if(current.current)return;if(!supported){handlers.current.onError(message('unsupported'));return;}const C=constructor()!;const recognition=new C();
     const s:Session={recognition,stream:null,audio:null,analyser:null,source:null,timer:null,flush:null,base,transcript:'',discard:false,settled:false,failed:false,finishPromise:null,resolve:null};current.current=s;setState('starting');setInterim('');
-    recognition.lang=locale==='pl'?'pl-PL':'en-US';recognition.continuous=true;recognition.interimResults=true;recognition.maxAlternatives=1;
+    recognition.lang=locale;recognition.continuous=true;recognition.interimResults=true;recognition.maxAlternatives=1;
     recognition.onstart=()=>{if(current.current!==s||s.settled)return;if(s.timer)clearTimeout(s.timer);setState('listening');s.timer=setTimeout(()=>{void finish();},120000);};
     recognition.onresult=event=>{if(current.current!==s||s.settled)return;const chunks=Array.from(event.results,result=>result[0]?.transcript??'');s.transcript=chunks.join(' ').slice(0,Math.max(0,8000-s.base.length-1));setInterim(s.transcript);if(join(s.base,s.transcript).length>=8000)void finish();};
     recognition.onend=()=>settle(s);

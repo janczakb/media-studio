@@ -16,6 +16,7 @@ export declare const NavRail: import("react").NamedExoticComponent<{
     canNotify: boolean;
     logoUrl: string;
     logoLabel: string;
+    logoHref?: string | undefined;
     labels: {
         integrations: string;
         ai: string;

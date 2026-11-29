@@ -221,6 +221,7 @@ export interface ShortcutRecorderProps {
   bindings?: ShortcutBinding[];
   /** Also warn about combinations the browser or system keeps, such as ⌘W and ⌘C. On by default. */
   warnReserved?: boolean;
+  reservedLabels?: Readonly<Record<string,string>>;
   /** Require ⌘, Ctrl, or ⌥ (function keys are always allowed). On by default. */
   requireModifier?: boolean;
   platform?: Platform;
@@ -232,7 +233,7 @@ export interface ShortcutRecorderProps {
   text?: RecorderText;
 }
 
-export interface RecorderText {record:string;press:string;recording:string;cancelled:string;cleared:string;set:string;hint:string;includeMac:string;includeOther:string;reserved:string;used:string;useAnyway:string;cancel:string;clear:string;reset:string;none:string}
+export interface RecorderText {record:string;press:string;recording:string;cancelled:string;cleared:string;set:string;hint:string;includeMac:string;includeOther:string;reserved:string;used:string;useAnyway:string;cancel:string;clear:string;reset:string;none:string;reservedAnnouncement?:string;usedAnnouncement?:string}
 const recorderEnglish:RecorderText={record:"Record shortcut",press:"Press keys",recording:"Recording. Press the new shortcut, or Escape to cancel.",cancelled:"Recording canceled",cleared:"Shortcut cleared",set:"Shortcut set to",hint:"Esc to cancel, Backspace to clear",includeMac:"Include ⌘, ⌃, or ⌥",includeOther:"Include Ctrl or Alt",reserved:"Reserved for",used:"Already used by",useAnyway:"Use anyway",cancel:"Cancel",clear:"Clear shortcut",reset:"Reset to",none:"none"};
 
 const RESERVED: ShortcutBinding[] = [
@@ -256,7 +257,7 @@ const chipFade: Variants = { enter: { opacity: 0 }, rest: { opacity: 1, scale: 1
  * Escape cancels, Backspace clears, and the reset button restores the default. Caps follow the platform: ⌘ on a Mac, Ctrl elsewhere.
  */
 export function ShortcutRecorder({
-  label, hideLabel = false, value, defaultValue = null, onValueChange, resetValue, bindings = [], warnReserved = true, requireModifier = true,
+  label, hideLabel = false, value, defaultValue = null, onValueChange, resetValue, bindings = [], warnReserved = true, reservedLabels, requireModifier = true,
   platform: platformProp, placeholder, description, disabled = false, id, className, text=recorderEnglish,
 }: ShortcutRecorderProps) {
   placeholder ??= text.record;
@@ -311,7 +312,7 @@ export function ShortcutRecorder({
     const taken = bindings.find(binding => normalizeShortcut(binding.shortcut, platform) === normal);
     if (taken) return { shortcut, conflict: taken, reserved: false };
     const reserved = warnReserved ? RESERVED.find(binding => normalizeShortcut(binding.shortcut, platform) === normal) : undefined;
-    return reserved ? { shortcut, conflict: reserved, reserved: true } : null;
+    return reserved ? { shortcut, conflict: {...reserved,label:reservedLabels?.[reserved.shortcut]??reserved.label}, reserved: true } : null;
   };
 
   const liveMods = (event: ReactKeyboardEvent) => {
@@ -350,7 +351,10 @@ export function ShortcutRecorder({
     const conflict = conflictFor(shortcut);
     if (conflict) {
       setPending(conflict);
-      setAnnouncement(`${formatShortcut(shortcut, platform).spoken} is ${conflict.reserved ? "reserved for" : "used by"} ${conflict.conflict.label}. Use anyway, or record another.`);
+      const template = conflict.reserved
+        ? text.reservedAnnouncement ?? '{shortcut} is reserved for {action}. Use anyway, or record another.'
+        : text.usedAnnouncement ?? '{shortcut} is used by {action}. Use anyway, or record another.';
+      setAnnouncement(template.replace('{shortcut}', formatShortcut(shortcut, platform).spoken).replace('{action}', conflict.conflict.label));
       return;
     }
     commit(shortcut);
@@ -449,6 +453,7 @@ export interface ShortcutListProps {
   label?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
+  clearSearchLabel?: string;
   /** Light up caps as keys are held, and fade rows that do not use the held modifiers. On by default. */
   highlightPressed?: boolean;
   platform?: Platform;
@@ -461,7 +466,7 @@ export interface ShortcutListProps {
  * A searchable, grouped cheatsheet. Holding a modifier lights that cap in every row and fades rows that do not use it, so people
  * can explore by holding keys; a row whose whole combination is down lights up. Search matches names, groups, and key names such as "cmd k".
  */
-export function ShortcutList({ groups, label = "Keyboard shortcuts", searchable = true, searchPlaceholder = "Search shortcuts", highlightPressed = true, platform: platformProp, className, emptyLabel="No shortcuts match", matchesLabel="matches" }: ShortcutListProps) {
+export function ShortcutList({ groups, label = "Keyboard shortcuts", searchable = true, searchPlaceholder = "Search shortcuts", clearSearchLabel = "Clear search", highlightPressed = true, platform: platformProp, className, emptyLabel="No shortcuts match", matchesLabel="matches" }: ShortcutListProps) {
   const reduced = useReducedFlag();
   const platform = usePlatform(platformProp);
   const held = usePressedKeys(highlightPressed);
@@ -492,7 +497,7 @@ export function ShortcutList({ groups, label = "Keyboard shortcuts", searchable 
         onKeyDown={event => { if (event.key === "Escape" && query) { event.preventDefault(); event.stopPropagation(); setQuery(""); } }} autoComplete="off" spellCheck={false} />
       <span className={styles.count} aria-live="polite">{query ? `${total} ${matchesLabel}` : ""}</span>
       <AnimatePresence initial={false}>
-        {query && <motion.button key="clear" type="button" className={styles.clear} aria-label="Clear search" onClick={() => { setQuery(""); searchRef.current?.focus(); }}
+        {query && <motion.button key="clear" type="button" className={styles.clear} aria-label={clearSearchLabel} onClick={() => { setQuery(""); searchRef.current?.focus(); }}
           initial={{ opacity: 0, scale: .7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: .7, transition: { duration: motionTokens.duration.instant } }} transition={reduced ? { duration: 0 } : motionTokens.spring.snappy}>
           <X size={14} strokeWidth={1.75} aria-hidden="true" />
         </motion.button>}

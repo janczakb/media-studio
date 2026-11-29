@@ -19,7 +19,10 @@ export interface StudioViewLayout {
     panelWidth?: number;
     header?: boolean;
 }
+export type PickerLayout = 'compact' | 'folders' | 'workspaces';
 export interface StudioLayoutOptions {
+    /** Picker navigation preset. Compact preserves the existing modal layout. */
+    picker?: PickerLayout;
     /** Disable the lazy folder tree in the standard library sidebar. */
     folderTree?: boolean;
     folderTreeOptions?: import('../../folders/FolderTreeClient').FolderTreeOptions;

@@ -66,6 +66,8 @@ Route::post('workspaces/{workspace}/folders/resolve', [StudioController::class, 
 Route::get('workspaces/{workspace}/entries/{entry}/neighbors', [StudioController::class, 'neighbors'])->whereUlid(['workspace', 'entry']);
 Route::post('workspaces/{workspace}/folders', [StudioController::class, 'createFolder'])->whereUlid('workspace');
 Route::post('workspaces/{workspace}/uploads', [StudioController::class, 'upload'])->whereUlid('workspace');
+Route::post('workspaces/{workspace}/entries/{entry}/replace-file', [StudioController::class, 'replaceFile'])->whereUlid(['workspace', 'entry'])->middleware('throttle:30,1');
+Route::post('workspaces/{workspace}/entries/{entry}/duplicate-file', [StudioController::class, 'duplicateFile'])->whereUlid(['workspace', 'entry'])->middleware('throttle:30,1');
 Route::post('workspaces/{workspace}/entries/{entry}/optimize', [StudioController::class, 'optimize'])->whereUlid(['workspace', 'entry']);
 Route::get('workspaces/{workspace}/entries/{entry}', [StudioController::class, 'details'])->whereUlid(['workspace', 'entry']);
 Route::patch('workspaces/{workspace}/entries/{entry}', [StudioController::class, 'update'])->whereUlid(['workspace', 'entry']);
@@ -73,6 +75,7 @@ Route::post('workspaces/{workspace}/entries/{entry}/trash', [StudioController::c
 Route::post('workspaces/{workspace}/entries/{entry}/restore', [StudioController::class, 'restore'])->whereUlid(['workspace', 'entry']);
 Route::get('workspaces/{workspace}/entries/{entry}/versions/{version}/renditions/{preset}', [StudioController::class, 'rendition'])->whereUlid(['workspace', 'entry', 'version'])->where('preset', '[a-zA-Z][a-zA-Z0-9_-]{0,63}');
 Route::get('workspaces/{workspace}/entries/{entry}/preview', [StudioController::class, 'preview'])->whereUlid(['workspace', 'entry']);
+Route::get('workspaces/{workspace}/entries/{entry}/trash-thumbnail', [StudioController::class, 'trashThumbnail'])->whereUlid(['workspace', 'entry']);
 Route::get('workspaces/{workspace}/entries/{entry}/thumbnail', [StudioController::class, 'thumbnail'])->whereUlid(['workspace', 'entry']);
 Route::get('workspaces/{workspace}/entries/{entry}/content', [StudioController::class, 'content'])->whereUlid(['workspace', 'entry']);
 

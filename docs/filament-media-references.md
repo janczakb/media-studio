@@ -57,6 +57,44 @@ An empty gallery passes an empty references array and clears that attribute's
 previous usages. Keep the model's update policy and the Studio workspace
 policy in effect. The sync resolves the entire selection again on the server.
 
+## Store an ordered gallery in Studio
+
+Use `storeAsStudioUsages()` on `StudioMediaPicker` to persist attachments
+through Filament's relationship lifecycle. The gallery is stored in Studio's
+usage registry with one pinned version per position. It can reuse existing
+originals across records and keeps referenced files protected by Studio's
+normal usage checks. Your model does not need a gallery column.
+
+```php
+use UseFlex\MediaStudio\Integrations\Filament\StudioMediaPicker;
+
+StudioMediaPicker::make('gallery')
+    ->studio($workspaceId, asset('vendor/media-studio/studio.js'))
+    ->acceptedFileTypes(['image/*'])
+    ->multiple()
+    ->maxFiles(8)
+    ->reorderable()
+    ->storeAsStudioUsages();
+```
+
+Register the owner class in `media-studio.usage_owners` and grant the actor
+permission to update that record. Each usage-backed field has one
+server-resolved workspace and one dedicated usage attribute. Pass a different
+attribute name to `storeAsStudioUsages('campaign_gallery')` if the field name
+is unsuitable or if you want the storage key to survive a form rename.
+
+Enable Filament database transactions (or wrap custom record and relationship
+saves in one transaction on the same database connection). In a custom create
+form, save the owner first, then call `$form->model($record)->saveRelationships()`.
+The same MIME, folder and count rules apply at save. To release references
+when removing an owner, clear the attribute's usages through
+`MediaReferences::sync()` with an empty selection in the owner deletion
+transaction while the owner still exists.
+
+Use the column-backed configuration above if you need the field value in the
+model's attributes. For selections across several workspaces, use an ordered
+JSON field and manage the reference lifecycle in your application.
+
 ## Deleted or unavailable media
 
 Deleted Studio files are removed from the field selection when the form loads

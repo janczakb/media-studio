@@ -14,6 +14,8 @@ use Illuminate\Support\Str;
 use UseFlex\MediaCore\Images\GdImageRenderer;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
+use UseFlex\MediaStudio\Library\MediaReferences;
+use UseFlex\MediaStudio\Library\ThumbnailProjection;
 use UseFlex\MediaStudio\Library\UploadAsset;
 use UseFlex\MediaStudio\Processing\GenerateThumbnail;
 use UseFlex\MediaStudio\Processing\ThumbnailProcessor;
@@ -45,14 +47,14 @@ final class NativeRenditionsTest extends TestCase
         DB::enableQueryLog();
         $page = $this->getJson($this->url($workspace).'?thumbnailPreset=picker-card')->assertOk();
         $this->assertSame($expected, $page->json('items.0.thumbnailUrl'));
-        $metadata = app(\UseFlex\MediaStudio\Library\MediaReferences::class)->resolve(
+        $metadata = app(MediaReferences::class)->resolve(
             Principal::fromUser(auth()->user()), $workspace, [['assetId' => $file['id'], 'versionId' => $file['versionId']]],
             presentation: true, thumbnailPreset: 'picker-card');
         $this->assertSame($expected, $metadata[0]['thumbnailUrl']);
         DB::disableQueryLog();
         DB::flushQueryLog();
         DB::enableQueryLog();
-        $cards = app(\UseFlex\MediaStudio\Library\ThumbnailProjection::class)->apply($workspace,
+        $cards = app(ThumbnailProjection::class)->apply($workspace,
             array_fill(0, 120, ['id' => $file['id'], 'versionId' => $file['versionId']]), 'picker-card');
         $this->assertCount(120, $cards);
         $this->assertCount(1, DB::getQueryLog());

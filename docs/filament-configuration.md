@@ -87,3 +87,11 @@ Default editor MIME types are JPEG, PNG, WebP, AVIF and GIF. Editor insertion
 still requires a supported inline image. Restrict the list for your use case
 and disable uploads with `allowUpload: false` when editors should use only
 existing media.
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

@@ -93,9 +93,25 @@ final class ImageIntelligenceTest extends TestCase
             'media-studio.search.content.ocr.enabled' => true,
             'media-studio.search.content.ocr.images' => true,
         ]);
-        $this->getJson($url)->assertOk()->assertJsonPath('imageInsights.analysis.sample', true)
+        $label = $this->getJson($url)->assertOk()->assertJsonPath('imageInsights.analysis.sample', true)
             ->assertJsonPath('imageInsights.analysis.tags', ['Nature'])
-            ->assertJsonPath('imageInsights.ocr', ['text' => 'Visible text', 'partial' => true]);
+            ->assertJsonPath('imageInsights.analysis.reviewableLabels.0.name', 'Nature')
+            ->assertJsonPath('imageInsights.ocr', ['text' => 'Visible text', 'partial' => true])
+            ->json('imageInsights.analysis.reviewableLabels.0');
+        $reviewUrl = '/media-studio/api/v1/workspaces/'.$workspace.'/ai/labels/'.$label['id'];
+        $decision = ['revision' => $label['revision'], 'state' => 'rejected'];
+
+        Gate::define('studio.ai.review', static fn () => false);
+        $this->getJson($url)->assertOk()->assertJsonPath('imageInsights.analysis.tags', ['Nature'])
+            ->assertJsonMissingPath('imageInsights.analysis.reviewableLabels');
+        $this->patchJson($reviewUrl, $decision)->assertForbidden();
+
+        Gate::define('studio.ai.review', static fn () => true);
+        $this->patchJson($reviewUrl, $decision)->assertOk()->assertJsonPath('state', 'rejected');
+        $this->patchJson($reviewUrl, $decision)->assertConflict();
+        $this->getJson($url)->assertOk()->assertJsonPath('imageInsights.analysis.tags', [])
+            ->assertJsonPath('imageInsights.analysis.reviewableLabels', [])
+            ->assertJsonPath('tags.0.label', 'Portfolio');
 
         $this->patchJson($url.'/tags', ['revision' => $manual['revision'], 'tags' => []])
             ->assertOk()->assertJsonPath('tags', []);

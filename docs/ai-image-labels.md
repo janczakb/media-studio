@@ -1,5 +1,6 @@
 ---
 title: "AI labels for images and video"
+description: "Configure AI tagging, verify a first analysis, and review suggestions separately from manual tags."
 ---
 
 AI labels are stored separately from manually assigned tags and Spatie Tags. Image analysis is disabled by default and never runs while browsing or searching.
@@ -59,7 +60,7 @@ php artisan media-studio:analyze-image WORKSPACE_ID ENTRY_ID user USER_ID
 
 The actor alias must be registered in Studio. The command checks workspace/tenant access and `studio.files.process` before reading, before the provider request and again before publication. A changed/trashed version cannot publish a stale result. External sources are not supported by this command yet.
 
-A shared atomic cache lock prevents concurrent identical analysis; completed identical profile/version/derivative results are reused. Output is bounded to64short labels and a2000-character description. Moondream structured output is validated; its label scores remain unknown, not fabricated percentages. Google scores and AWS confidence values are retained on a0–1scale, but are not calibrated equivalently across providers. This version stores no raw provider response or per-object geometry.
+A shared atomic cache lock prevents concurrent identical analysis; completed identical profile/version/derivative results are reused. Output is bounded to 64 short labels and a 2,000-character description. Moondream structured output is validated; its label scores remain unknown, not fabricated percentages. Google scores and AWS confidence values are retained on a 0–1 scale, but are not calibrated equivalently across providers. This version stores no raw provider response or per-object geometry.
 
 API timeouts and no automatic HTTP retries reduce accidental repeated charges. An ambiguous network failure or process crash can still cause a repeated paid call on explicit retry; this is not an exactly-once billing guarantee. Use least-privilege credentials, supported provider regions and a shared lock cache. No live-provider quality/cost benchmark has been completed.
 
@@ -124,7 +125,7 @@ must belong to the current version and pass access checks. Regardless of the
 selected source, provider input is subject to the configured byte/pixel caps and
 prepared in a compatible temporary format. Saved delivery variants are unchanged.
 
-This command processes Studio-managed versions. Application Files and Spatie
+Explicit analysis processes Studio-managed versions. Application Files and Spatie
 projections require their own explicit processing adapter; registering a source
 for viewing does not give Studio ownership of its originals.
 
@@ -133,18 +134,31 @@ for viewing does not give Studio ownership of its originals.
 See [video analysis and bounded frame sampling](/ai/video-analysis) for the
 complete FFmpeg/FFprobe configuration, command and partial-result lifecycle.
 
-## Review suggestions
+## Verify a first result
 
-Open **AI → AI labels** in a workspace after enabling image or video analysis.
-The panel uses cursor pagination, a virtualized list and a bounded retained window.
-Filter pending, accepted, rejected or all suggestions. Each item identifies the
-file and provider; opening it uses the ordinary authorized file preview.
+1. Keep `intelligence.automatic` off while testing. Run the explicit command
+   for a managed image you can recognize.
+2. Open the current image version in Studio and inspect the **AI analysis**
+   section. The description and pending or accepted suggestions appear here.
+   Viewing this section requires `studio.ai.view` in that workspace.
+3. To reject an incorrect suggestion, select the remove button on its label
+   in **AI analysis**. This leaves the file's manual **Tags** in place.
+   Pending and accepted labels can both appear in the inspector and search index.
+4. Synchronize the index if you use [Inside files or By meaning](/semantic-search).
+   To make a label directly available in **Names & tags**, add it as a manual
+   tag through the file's **Tags** control, subject to edit permission.
 
-`studio.ai.view` permits inspection. `studio.ai.review` additionally permits
-accept/reject actions; configure these using Studio's Spatie permission mapping.
-Decisions use a revision check, so an outdated browser cannot silently overwrite
-a newer decision. Replaced or trashed versions are excluded. Accepting a label
-never writes a manual tag or a Spatie Tag.
+## Optional label review
+
+Labels are visible in file previews as soon as analysis finishes. Unreviewed and
+confirmed labels are both eligible for content search once the index is current.
+
+Open an analyzed image or video and find **AI analysis** in its file preview.
+`studio.ai.view` permits inspection. `studio.ai.review` also makes the remove
+button available on its AI labels. Configure these abilities using Studio's
+permission mapping. The review API supports listing labels and changing review
+states for integrations. Decisions use a revision check. Replaced or trashed
+versions are excluded. A decision leaves manual tags and Spatie Tags in place.
 
 Review applies to the selected analysis run of the current file version. A future analysis profile can create
 new suggestions; cross-profile concept-level moderation is not currently applied.

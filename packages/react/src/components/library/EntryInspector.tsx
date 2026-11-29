@@ -53,6 +53,7 @@ export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,d
   const renditionDifference = largestRendition && originalSize !== null
     ? originalSize - largestRendition.bytes : 0;
   const tags = details?.tags ?? [];
+  const analysis = details?.imageInsights?.analysis;
   const canEditTags = !!details?.canEditTags && typeof transport.replaceTags === 'function';
   async function mutate(action: (signal: AbortSignal) => Promise<void>) {
     if (mutation.current) return;
@@ -84,6 +85,22 @@ export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,d
     });
   }
 
+  function rejectAiLabel(label: {id:string; revision:number}) {
+    const review = transport.aiLabels?.review;
+    if (!review) return;
+    void mutate(async signal => {
+      await review(workspace, label.id, 'rejected', label.revision, signal);
+      if (signal.aborted) return;
+      setDetails(current => {
+        const insights = current?.imageInsights;
+        const currentAnalysis = insights?.analysis;
+        if (!current || !insights || !currentAnalysis?.reviewableLabels) return current;
+        const reviewableLabels = currentAnalysis.reviewableLabels.filter(item => item.id !== label.id);
+        return {...current, imageInsights: {...insights, analysis: {...currentAnalysis, reviewableLabels, tags: reviewableLabels.map(item => item.name)}}};
+      });
+    });
+  }
+
   return <section hidden={hidden} inert={hidden} className={`fms-inspector${showComments&&tab==='comments'?' is-comments':''}`} aria-label={t.details}>
     <header className="fms-inspector-header">{showComments?<Tabs variant="secondary" selectedKey={tab} onSelectionChange={key=>setTab(String(key))}><Tabs.ListContainer><Tabs.List aria-label={t.details}><Tabs.Tab id="details">{t.details}<Tabs.Indicator/></Tabs.Tab><Tabs.Tab id="comments">{t.comments}<Tabs.Indicator/></Tabs.Tab></Tabs.List></Tabs.ListContainer></Tabs>:<h2>{t.details}</h2>}{showComments&&tab==='comments'&&<div ref={setCommentControls} className="fms-comment-controls"/>}</header>
     <div hidden={tab!=='details'&&showComments}>
@@ -97,7 +114,7 @@ export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,d
     {((entry.width && entry.height) || duration) ? <dl className="fms-file-facts fms-inspector-media-facts">
       {!!entry.width && !!entry.height && <>
         <div><dt>{t.fileDimensions}</dt><dd>{entry.width} × {entry.height}</dd></div>
-        <div><dt>{t.fileAspectRatio}</dt><dd>{aspectRatio(entry.width, entry.height)}</dd></div>
+        <div><dt>{t.fileAspectRatio}</dt><dd><bdi dir="ltr">{aspectRatio(entry.width, entry.height, locale)}</bdi></dd></div>
       </>}
       {!!duration && <div><dt>{t.fileDuration}</dt><dd>{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, '0')}</dd></div>}
     </dl> : null}
@@ -146,15 +163,23 @@ export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,d
           busy={busy} portal={tagPortal ?? portal} t={t}/>}
         {canEditTags && tags.length === 32 && <small>{t.selectionLimit}</small>}
       </section>}
-      {details.imageInsights?.analysis && <section className="fms-inspector-insights">
+      {analysis && <section className="fms-inspector-insights">
         <header><h3>{t.imageAnalysis}</h3>
-          {details.imageInsights.analysis.sample && <Chip size="sm" variant="soft">{t.imageAnalysisSample}</Chip>}
+          {analysis.sample && <Chip size="sm" variant="soft">{t.imageAnalysisSample}</Chip>}
         </header>
-        {details.imageInsights.analysis.description && <p>{details.imageInsights.analysis.description}</p>}
-        {!!details.imageInsights.analysis.tags.length && <>
+        {analysis.description && <p>{analysis.description}</p>}
+        {!!analysis.tags.length && <>
           <h4>{t.imageAnalysisTags}</h4>
           <ul className="fms-inspector-tags">
-            {details.imageInsights.analysis.tags.map((label, index) => <li key={`${label}-${index}`}><Chip size="sm" variant="soft" color="accent">{label}</Chip></li>)}
+            {transport.aiLabels && analysis.reviewableLabels
+              ? analysis.reviewableLabels.map(label => <li key={label.id}><Chip size="sm" variant="soft" color="accent">
+                {label.name}
+                <Button isIconOnly size="sm" variant="ghost" className="fms-ai-label-reject" isDisabled={busy}
+                  aria-label={t.rejectAiLabel.replace('{label}', label.name)} onPress={() => rejectAiLabel(label)}>
+                  <Icon icon={XIcon} size={11} strokeWidth={2}/>
+                </Button>
+              </Chip></li>)
+              : analysis.tags.map((label, index) => <li key={`${label}-${index}`}><Chip size="sm" variant="soft" color="accent">{label}</Chip></li>)}
           </ul>
         </>}
       </section>}
@@ -192,9 +217,16 @@ export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,d
   </section>;
 }
 
-function aspectRatio(width: number, height: number): string {
-  let a = Math.round(width);
-  let b = Math.round(height);
+function aspectRatio(width: number, height: number, locale: string): string {
+  const w = Math.round(width);
+  const h = Math.round(height);
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w <= 0 || h <= 0) return '—';
+
+  let a = w;
+  let b = h;
   while (b) [a, b] = [b, a % b];
-  return a > 0 ? `${Math.round(width) / a}:${Math.round(height) / a}` : '—';
+  if (Math.max(w, h) / a <= 32) return `${w / a}:${h / a}`;
+
+  const ratio = new Intl.NumberFormat(locale, {maximumFractionDigits: 2}).format(Math.max(w, h) / Math.min(w, h));
+  return w > h ? `≈ ${ratio}:1` : `≈ 1:${ratio}`;
 }

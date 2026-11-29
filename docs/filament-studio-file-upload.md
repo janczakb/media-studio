@@ -76,3 +76,11 @@ StudioFileUpload::make('approved_document')
 See [shared upload options](/filament-upload-options) for every Studio-specific
 setter, storage, publish timing and validation. For the FLEX Fields presentation,
 use [FLEX Fields FileUpload](/filament-flex-file-upload).
+
+
+## Picker layouts and remembered locations
+
+Configure the shared Choose media interface with compact, folder-sidebar or
+workspace-sidebar navigation. See [Picker navigation and remembered locations](/filament-picker-navigation)
+for PHP examples, per-workspace folder scopes, authenticated-user preferences,
+editor configuration hooks and the configured Laravel/Redis cache store.

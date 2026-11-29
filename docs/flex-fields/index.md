@@ -17,6 +17,8 @@ Use FLEX Fields' upload and rich editor components with your Studio workspaces. 
 
 ## Choose the component
 
+[Find your workspace ID](/flex-fields/setup#find-your-workspace-id) before configuring the component.
+
 ```php
 use Bjanczak\FilamentFlexFields\Filament\Forms\Components\FlexFileUpload;
 

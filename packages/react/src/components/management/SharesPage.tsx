@@ -16,7 +16,7 @@ export function SharesPage({workspace,transport,portal,guestUploads=false,locale
   const [selected,setSelected]=useState<ShareRecord|null>(null);
   const identity=JSON.stringify([workspace,status,kind,mine]);
   const page=useCursorPage<ShareRecord,SharePage>(transport.shares?(cursor,signal)=>transport.shares!(workspace,{status,kind,mine,summary:true},cursor,signal):undefined,identity);
-  return <PageFrame title={t.shares} hint={t.sharesHint}>
+  return <PageFrame className="fms-shares-page" title={t.shares} hint={t.sharesHint}>
     <div className="fms-management-tabs"><ManagementTabs label={t.shares} value={status} options={[["active",t.active],["expired",t.expired],["revoked",t.revoked]]} onChange={value=>setStatus(value as ShareQuery['status'])}/></div>
     <div className="fms-management-filters"><ManagementSelect label={t.allItems} value={kind} options={[["all",t.allItems],["file",t.files],["folder",t.folders],["selection",t.selections]]} onChange={value=>setKind(value as ShareQuery['kind'])} portal={portal}/><Checkbox className="fms-shares-mine" isSelected={mine} onChange={setMine}><Checkbox.Control><Checkbox.Indicator/></Checkbox.Control><Checkbox.Content><Label>{t.mine}</Label></Checkbox.Content></Checkbox></div>
     <div className="fms-management-columns"><span>{t.name}</span><span>{t.access}</span><span>{t.created}</span><span/></div>

@@ -2,7 +2,7 @@ import type { StudioOptions } from './contracts';
 export type { ApiAccessTransport, ApiAccessOverview, ApiTokenRecord, ApiUsagePoint } from './api-access';
 export { MediaStudio } from './MediaStudio';
 export type { OfficePreviewSettings, OfficePreviewFormat } from './office-preview-contract';
-export type { StudioLayoutOptions, StudioViewLayout, StudioPanelContext, StudioNavigationItem } from './components/layout/layout-config';
+export type { PickerLayout, StudioLayoutOptions, StudioViewLayout, StudioPanelContext, StudioNavigationItem } from './components/layout/layout-config';
 export type { StudioView } from './studio-location';
 export { createManagementTransport } from './management-http';
 export type { BrowserPushTransport, BrowserPushSettings, PushEvent } from './browser-push';

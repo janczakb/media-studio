@@ -65,6 +65,7 @@ export interface ShortcutRecorderProps {
     bindings?: ShortcutBinding[];
     /** Also warn about combinations the browser or system keeps, such as ⌘W and ⌘C. On by default. */
     warnReserved?: boolean;
+    reservedLabels?: Readonly<Record<string, string>>;
     /** Require ⌘, Ctrl, or ⌥ (function keys are always allowed). On by default. */
     requireModifier?: boolean;
     platform?: Platform;
@@ -92,13 +93,15 @@ export interface RecorderText {
     clear: string;
     reset: string;
     none: string;
+    reservedAnnouncement?: string;
+    usedAnnouncement?: string;
 }
 /**
  * A field that records a keyboard shortcut. Press it, then press the combination: held modifiers light up as caps while you
  * build the chord, the finished shortcut settles into place, and a combination that is already taken asks before it is used.
  * Escape cancels, Backspace clears, and the reset button restores the default. Caps follow the platform: ⌘ on a Mac, Ctrl elsewhere.
  */
-export declare function ShortcutRecorder({ label, hideLabel, value, defaultValue, onValueChange, resetValue, bindings, warnReserved, requireModifier, platform: platformProp, placeholder, description, disabled, id, className, text, }: ShortcutRecorderProps): import("react/jsx-runtime").JSX.Element;
+export declare function ShortcutRecorder({ label, hideLabel, value, defaultValue, onValueChange, resetValue, bindings, warnReserved, reservedLabels, requireModifier, platform: platformProp, placeholder, description, disabled, id, className, text, }: ShortcutRecorderProps): import("react/jsx-runtime").JSX.Element;
 export interface ShortcutListItem {
     label: string;
     shortcut: string; /** Extra words that match when searching. */
@@ -114,6 +117,7 @@ export interface ShortcutListProps {
     label?: string;
     searchable?: boolean;
     searchPlaceholder?: string;
+    clearSearchLabel?: string;
     /** Light up caps as keys are held, and fade rows that do not use the held modifiers. On by default. */
     highlightPressed?: boolean;
     platform?: Platform;
@@ -125,5 +129,5 @@ export interface ShortcutListProps {
  * A searchable, grouped cheatsheet. Holding a modifier lights that cap in every row and fades rows that do not use it, so people
  * can explore by holding keys; a row whose whole combination is down lights up. Search matches names, groups, and key names such as "cmd k".
  */
-export declare function ShortcutList({ groups, label, searchable, searchPlaceholder, highlightPressed, platform: platformProp, className, emptyLabel, matchesLabel }: ShortcutListProps): import("react/jsx-runtime").JSX.Element;
+export declare function ShortcutList({ groups, label, searchable, searchPlaceholder, clearSearchLabel, highlightPressed, platform: platformProp, className, emptyLabel, matchesLabel }: ShortcutListProps): import("react/jsx-runtime").JSX.Element;
 export default ShortcutRecorder;

@@ -35,6 +35,8 @@ async function open(width=1440,options={}) {
   const shares = [];
   let restored = false;
   const notification = {id:'note',name:'Campaign.png',event:'uploaded',entryId:'image',createdAt:now,readAt:null};
+  const unreadInbox=Array.from({length:options.unreadInbox??0},(_,i)=>({...notification,id:'inbox-'+i,name:'Unread '+i}));
+  const inboxCount=()=>Math.min(10,unreadInbox.filter(item=>!item.readAt).length);
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/**', async route => {
     const request = route.request();
@@ -65,7 +67,7 @@ async function open(width=1440,options={}) {
       return respond(shares[0]);
     }
     if(path.endsWith('/trash-report')) {
-      const entry = {...asset,name:'Retired.png',id:'retired',trashedAt:now,occurredAt:now,actor:null,canRestore:!restored};
+      const entry = {...asset,name:'Retired.png',id:'retired',trashedAt:now,occurredAt:now,actor:null,canRestore:!restored,thumbnailUrl:'/filament.svg'};
       const items = query.tab==='restorations' ? restored?[{...entry,activityId:'activity',trashedAt:null,available:true}]:[] : restored||query.tab==='folders'?[]:[entry];
       return respond({...pageOf(items),retention:{enabled:true,days:30}});
     }
@@ -74,6 +76,20 @@ async function open(width=1440,options={}) {
       const offset=Number(query.cursor??0),total=options.notifications;
       const items=Array.from({length:Math.min(60,total-offset)},(_,i)=>({...notification,id:'note-'+(offset+i),name:'Notification '+(offset+i),readAt:now}));
       return respond({...pageOf(items,offset+60<total?String(offset+60):null,offset>0?String(Math.max(0,offset-60)):null),unreadCount:0});
+    }
+    if(unreadInbox.length&&path.endsWith('/notifications')){
+      const items=query.unread==='1'?unreadInbox.filter(item=>!item.readAt):unreadInbox;
+      return respond({...pageOf(items.slice(0,60),items.length>60?'older':null),unreadCount:inboxCount()});
+    }
+    if(unreadInbox.length&&path.endsWith('/notifications/read-visible')){
+      const items=unreadInbox.filter(item=>!item.readAt&&body.ids.includes(item.id));
+      for(const item of items)item.readAt=now;
+      return respond({updated:items.length,unreadCount:inboxCount()});
+    }
+    if(path.endsWith('/notifications/read-all')){
+      const items=unreadInbox.filter(item=>!item.readAt);
+      for(const item of items)item.readAt=now;
+      return respond({updated:items.length,unreadCount:inboxCount()});
     }
     if(path.endsWith('/notifications')) return respond({...pageOf(query.unread==='1'&&notification.readAt?[]:[{...notification,actor:{name:'Actual author',avatarUrl:null}}]),unreadCount:notification.readAt?0:10});
     if(path.endsWith('/notifications/read-visible')){notification.readAt=now;return respond({updated:1,unreadCount:0});}
@@ -223,6 +239,10 @@ test('trash restores with the current revision and shows its restoration history
     await nav(page,'Trash');
     await expect(page.getByRole('heading',{name:'Deleted files'})).toBeVisible();
     await expect(page.getByText('Deleted items become eligible for permanent cleanup after 30 days.')).toBeVisible();
+    const row=page.locator('.fms-trash-page .fms-management-row').first();
+    await expect(row).toHaveCSS('height','48px');
+    const thumbnail=row.locator('.fms-trash-thumbnail');
+    await expect.poll(()=>thumbnail.evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
     await page.getByRole('button',{name:'Restore: Retired.png'}).click();
     await page.getByRole('dialog',{name:'Restore this item?'}).getByRole('button',{name:'Restore',exact:true}).click();
     await expect(page.getByText('No deleted items match these filters.')).toBeVisible();
@@ -246,7 +266,31 @@ test('notifications mark visible rows in one batch without replacing the list',a
   assert.equal(await row.evaluate(el=>el===window.originalNotification),true);
   await expect(page.getByRole('button',{name:/Mark as read|Mark as unread|Mark all as read/})).toHaveCount(0);
   await expect(page.locator('.fms-management-footer [data-slot=pagination]')).toBeVisible();
+  await expect.poll(()=>row.evaluate(el=>{
+   const author=el.querySelector('.fms-notification-by').getBoundingClientRect();
+   const footer=el.closest('.fms-notifications').querySelector('.fms-management-footer').getBoundingClientRect();
+   return Math.round(footer.top-author.bottom);
+  })).toBeLessThanOrEqual(10);
   assert.deepEqual(requests.find(r=>r.path.endsWith('/notifications/read-visible')).body,{ids:['note']});
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
+
+test('Notifications clears a 9+ badge across pages on request',async()=>{
+ const {page,errors,requests}=await open(1440,{unreadInbox:80});
+ try{
+  const badge=page.locator('.fms-notification-badge');
+  await expect(badge).toHaveText('9+');
+  await nav(page,'Notifications');
+  await expect.poll(()=>requests.filter(request=>request.path.endsWith('/read-visible')).length).toBe(1);
+  await expect(badge).toHaveText('9+');
+  const action=page.getByRole('button',{name:'Mark all as read',exact:true});
+  await action.click();
+  await expect(badge).toHaveCount(0);
+  await expect(action).toHaveCount(0);
+  await page.getByRole('tab',{name:'Unread',exact:true}).click();
+  await expect(page.getByText('You are all caught up.',{exact:true})).toBeVisible();
+  assert.equal(requests.filter(request=>request.path.endsWith('/read-all')).length,1);
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
@@ -258,7 +302,14 @@ test('tag list virtualizes the page, drops the old cursor on search and opens th
     await expect(page.getByText('Tag 0',{exact:true})).toBeVisible();
     assert.ok(await page.locator('.fms-management-row').count()<60);
     await page.setViewportSize({width:390,height:700});
-    assert.equal(await page.locator('.fms-management').evaluate(element=>element.scrollWidth>element.clientWidth),false);
+    await expect.poll(()=>page.locator('.fms-tags-page').evaluate(element=>element.scrollWidth-element.clientWidth)).toBe(0);
+    const searchGroup=page.locator('.fms-tags-page .search-field__group');
+    await expect(searchGroup).toHaveCSS('height','34px');
+    const searchInset=await searchGroup.evaluate(element=>
+      element.querySelector('svg').getBoundingClientRect().left-element.getBoundingClientRect().left
+    );
+    assert.ok(searchInset>=10);
+    await expect(page.locator('.fms-tags-page .fms-management-row').first()).toHaveCSS('height','44px');
     await page.getByRole('button',{name:'Next page',exact:true}).click();
     await expect(page.getByText('Second page',{exact:true})).toBeVisible();
     await page.getByRole('searchbox',{name:'Search tags'}).fill('launch');

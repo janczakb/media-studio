@@ -20,7 +20,10 @@ export interface StudioViewLayout {
   panelWidth?: number;
   header?: boolean;
 }
+export type PickerLayout = 'compact' | 'folders' | 'workspaces';
 export interface StudioLayoutOptions {
+  /** Picker navigation preset. Compact preserves the existing modal layout. */
+  picker?: PickerLayout;
   /** Disable the lazy folder tree in the standard library sidebar. */
   folderTree?: boolean;
   folderTreeOptions?: import('../../folders/FolderTreeClient').FolderTreeOptions;
@@ -35,7 +38,7 @@ export function resolveViewLayout(view: StudioView, options?: StudioLayoutOption
   const defaultPanel = ['ai', 'integrations', 'shares', 'notifications', 'members'].includes(view) ? false : 'library';
   const width = configured?.panelWidth ?? options?.panelWidth ?? 248;
   return {
-    panel: picker ? false as const : configured?.panel ?? defaultPanel,
+    panel: picker ? (options?.picker === 'folders' || options?.picker === 'workspaces' ? 'library' as const : false as const) : configured?.panel ?? defaultPanel,
     panelWidth: Number.isFinite(width) ? Math.max(200, Math.min(400, width)) : 248,
     header: configured?.header !== false,
     rail: !picker && options?.navigation !== false,

@@ -76,6 +76,43 @@ final class DeliveryTest extends TestCase
         $this->getJson($path)->assertUnauthorized()->assertHeaderMissing('Location');
     }
 
+    public function test_trash_thumbnail_is_workspace_scoped_and_unavailable_after_restore_or_during_purge(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $file = $this->upload($workspace);
+        Bus::dispatched(GenerateThumbnail::class)->first()->handle(app(ThumbnailProcessor::class));
+        $this->profile();
+        $entry = $this->url($workspace, 'entries/'.$file['id']);
+        $report = $this->url($workspace, 'trash-report');
+        $this->get($entry.'/trash-thumbnail')->assertNotFound();
+        $this->postJson($entry.'/trash', ['revision' => $file['revision']])->assertOk();
+        $url = $this->getJson($report)->assertOk()->json('items.0.thumbnailUrl');
+        $this->assertStringContainsString('/trash-thumbnail?v='.$file['versionId'], $url);
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'image/webp')->assertHeaderMissing('Location');
+        $this->get($entry.'/thumbnail')->assertNotFound();
+        $this->get($entry.'/content')->assertNotFound();
+        $this->get($entry.'/trash-thumbnail?v=outdated')->assertNotFound();
+
+        $other = $this->workspace();
+        $this->get($this->url($other, 'entries/'.$file['id'].'/trash-thumbnail'))->assertNotFound();
+
+        Gate::define('studio.view', fn () => false);
+        $this->get($url)->assertForbidden();
+        Gate::define('studio.view', fn () => true);
+
+        DB::table('fms_entries')->where('public_id', $file['id'])->update(['purging_at' => now()]);
+        $this->getJson($report)->assertOk()->assertJsonPath('items.0.thumbnailUrl', null);
+        $this->get($url)->assertNotFound();
+        DB::table('fms_entries')->where('public_id', $file['id'])->update(['purging_at' => null]);
+
+        $this->postJson($entry.'/restore', ['revision' => $file['revision'] + 1])->assertOk();
+        $this->get($url)->assertNotFound();
+        $restored = $this->getJson($report.'?tab=restorations')->assertOk()->json('items.0.thumbnailUrl');
+        $this->assertStringContainsString('/thumbnail?v='.$file['versionId'], $restored);
+        $this->get($restored)->assertStatus(307);
+    }
+
     public function test_cloudfront_signature_verifies_independently_and_binds_complete_resource(): void
     {
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);

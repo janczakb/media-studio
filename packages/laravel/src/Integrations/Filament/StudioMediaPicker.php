@@ -9,20 +9,23 @@ use Filament\Actions\Action;
 use Filament\Forms\Components\Field;
 use Filament\Support\Components\Attributes\ExposedLivewireMethod;
 use Filament\Support\Enums\Width;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use LogicException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
-use UseFlex\MediaStudio\Access\WorkspaceAccess;
-use UseFlex\MediaStudio\Library\Entries;
 use UseFlex\MediaStudio\Library\MediaReferences;
+use UseFlex\MediaStudio\Library\ThumbnailProjection;
 
 final class StudioMediaPicker extends Field
 {
+    use Concerns\ConfiguresStudioPickerNavigation;
+
     protected string $view = 'media-studio::filament.media-picker';
 
-    private string|Closure $studioWorkspace;
+    private string|array|Closure $studioWorkspace;
 
     private string $studioModule;
 
@@ -34,18 +37,18 @@ final class StudioMediaPicker extends Field
 
     /** @var list<string>|null */
     private ?array $mimeTypes = null;
+
     private string|Closure|null $studioThumbnailPreset = null;
 
     public function studioThumbnailPreset(string|Closure|null $preset): static
     {
         if (is_string($preset)) {
-            \UseFlex\MediaStudio\Library\ThumbnailProjection::validatePreset($preset);
+            ThumbnailProjection::validatePreset($preset);
         }
         $this->studioThumbnailPreset = $preset;
 
         return $this;
     }
-
 
     private bool $multiple = false;
 
@@ -70,7 +73,7 @@ final class StudioMediaPicker extends Field
 
     private int $maximum = 24;
 
-    public function studio(string|Closure $workspace, string $moduleUrl, ?string $stylesheetUrl = null): static
+    public function studio(string|array|Closure $workspace, string $moduleUrl, ?string $stylesheetUrl = null): static
     {
         $this->studioWorkspace = $workspace;
         $this->studioModule = $moduleUrl;
@@ -153,7 +156,7 @@ final class StudioMediaPicker extends Field
     }
 
     /**
-     * @param list<Action> $actions
+     * @param  list<Action>  $actions
      */
     public function fileActions(array $actions): static
     {
@@ -253,6 +256,65 @@ final class StudioMediaPicker extends Field
         return $this->evaluate($this->layout) === 'grid' ? 'grid' : 'list';
     }
 
+    public function storeAsStudioUsages(?string $attribute = null): static
+    {
+        $attribute ??= $this->getName();
+
+        $this->dehydrated(false);
+        $this->loadStateFromRelationshipsUsing(function (Model $record) use ($attribute): void {
+            $linked = app(MediaReferences::class)->linked(StudioPicker::actor(), $record, $attribute, $this->usageWorkspace());
+            $values = array_map(StudioReference::key(...), $linked);
+            $this->state($this->multiple ? $values : ($values[0] ?? null));
+        });
+        $this->saveRelationshipsUsing(function (Model $record) use ($attribute): void {
+            $workspace = $this->usageWorkspace();
+            $this->pruneUnavailableStudioMedia();
+            $values = Arr::wrap($this->getState());
+            $maximum = $this->multiple ? $this->maximum : 1;
+            $minimum = max($this->minimum, $this->isRequired() ? 1 : 0);
+            if (count($values) < $minimum || count($values) > $maximum) {
+                throw ValidationException::withMessages([
+                    $this->getStatePath() => __('media-studio::editor.file_count', ['min' => $minimum, 'max' => $maximum]),
+                ]);
+            }
+
+            $references = [];
+            foreach (array_values($values) as $position => $value) {
+                $reference = is_string($value) ? StudioReference::parse($value) : null;
+                if ($reference === null || isset($references[$value])) {
+                    throw ValidationException::withMessages([$this->getStatePath() => __('media-studio::editor.file_unavailable')]);
+                }
+                $references[$value] = [...$reference, 'slot' => sprintf('file-%03d', $position)];
+            }
+
+            try {
+                app(MediaReferences::class)->sync(
+                    StudioPicker::actor(),
+                    $record,
+                    $attribute,
+                    $workspace,
+                    array_values($references),
+                    validateLocked: fn (array $files) => $this->validateResolvedReferences($files, $workspace),
+                    withinWorkspace: true,
+                );
+            } catch (ValidationException $error) {
+                throw ValidationException::withMessages([$this->getStatePath() => $error->validator->errors()->first()]);
+            }
+        });
+
+        return $this;
+    }
+
+    private function usageWorkspace(): string
+    {
+        $ids = StudioWorkspaceScope::normalize($this->workspace());
+        if (count($ids) !== 1) {
+            throw new LogicException('A Studio usage-backed field requires one workspace.');
+        }
+
+        return $ids[0];
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -267,37 +329,18 @@ final class StudioMediaPicker extends Field
                 ->modalWidth(Width::SevenExtraLarge)
                 ->extraModalWindowAttributes(['class' => 'fms-filament-picker-modal'])
                 ->modalSubmitActionLabel(__('media-studio::editor.use_file'))
-                ->schema(function (): array {
-                    $picker = StudioPicker::make('references')->hiddenLabel()->required()
-                        ->studio($this->workspace(), $this->studioModule, $this->studioStyle)
-                        ->folders($this->evaluate($this->initialFolder), $this->evaluate($this->folderScope))
-                        ->acceptedMimeTypes($this->mimeTypes)
-                        ->thumbnailPreset($this->evaluate($this->studioThumbnailPreset))
-                        ->allowUpload($this->upload)
-                        ->selectionMessage(__('media-studio::editor.file_selected'));
-
-                    if ($this->multiple) {
-                        $picker->selectionLimit($this->maximum)
-                            ->required($this->isRequired() || $this->minimum > 0)
-                            ->rules(['array', 'min:'.max($this->isRequired() ? 1 : 0, $this->minimum), 'max:'.$this->maximum]);
-                        $picker->selectedReferences(array_values(array_filter(array_map(StudioReference::parse(...), $this->keys()))));
-                    }
-                    if ($this->studioPickerConfiguration !== null) {
-                        $this->evaluate($this->studioPickerConfiguration, ['picker' => $picker]);
-                    }
-
-                    return [$picker];
-                })
+                ->schema(fn (): array => [$this->makeStudioPicker()])
                 ->action(function (array $data): void {
                     abort_if($this->isDisabled(), 403);
                     $selected = $this->multiple ? $data['references'] : [$data['references']];
                     Validator::make(['references' => $selected], [
                         'references' => ['present', 'array', 'list', 'min:'.($this->multiple ? max($this->isRequired() ? 1 : 0, $this->minimum) : 1), 'max:'.($this->multiple ? $this->maximum : 1)],
                         'references.*' => ['required', 'array:workspaceId,assetId,versionId'],
-                        'references.*.workspaceId' => ['nullable', 'in:'.$this->workspace()],
+                        'references.*.workspaceId' => ['nullable', Rule::in(StudioWorkspaceScope::normalize($this->workspace()))],
                         'references.*.assetId' => ['required', 'ulid'],
                         'references.*.versionId' => ['required', 'ulid'],
                     ])->validate();
+                    $this->makeStudioPicker()->assertSelectedReferences($selected);
                     $incoming = array_map(StudioReference::key(...), $selected);
                     $values = array_values(array_unique($incoming));
                     if (count($values) > $this->maximum) {
@@ -308,6 +351,30 @@ final class StudioMediaPicker extends Field
                     $this->write($values);
                 }),
         ]);
+    }
+
+    private function makeStudioPicker(): StudioPicker
+    {
+        $picker = StudioPicker::make('references')->hiddenLabel()->required()
+            ->studio($this->workspace(), $this->studioModule, $this->studioStyle)
+            ->folders($this->evaluate($this->initialFolder), $this->evaluate($this->folderScope))
+            ->acceptedMimeTypes($this->mimeTypes)
+            ->thumbnailPreset($this->evaluate($this->studioThumbnailPreset))
+            ->allowUpload($this->upload)
+            ->selectionMessage(__('media-studio::editor.file_selected'));
+
+        $this->applyStudioPickerNavigation($picker)->workspaceFolders($this->configuredStudioPickerFolders($this->workspace(), $this->evaluate($this->initialFolder), $this->evaluate($this->folderScope)));
+        if ($this->multiple) {
+            $picker->selectionLimit($this->maximum)
+                ->required($this->isRequired() || $this->minimum > 0)
+                ->rules(['array', 'min:'.max($this->isRequired() ? 1 : 0, $this->minimum), 'max:'.$this->maximum]);
+            $picker->selectedReferences(array_values(array_filter(array_map(StudioReference::parse(...), $this->keys()))));
+        }
+        if ($this->studioPickerConfiguration !== null) {
+            $this->evaluate($this->studioPickerConfiguration, ['picker' => $picker]);
+        }
+
+        return $picker;
     }
 
     public function getValidationRules(): array
@@ -388,12 +455,12 @@ final class StudioMediaPicker extends Field
         }
     }
 
-    private function workspace(): string
+    private function workspace(): string|array
     {
         $workspace = $this->evaluate($this->studioWorkspace);
-        abort_unless(is_string($workspace) && Str::isUlid($workspace), 422, 'Choose a valid Studio workspace.');
+        $ids = StudioWorkspaceScope::normalize($workspace);
 
-        return $workspace;
+        return is_array($workspace) ? $ids : $ids[0];
     }
 
     private function keys(): array
@@ -422,14 +489,9 @@ final class StudioMediaPicker extends Field
         }
 
         try {
-            $principal = StudioPicker::principal();
             $workspace = $this->workspace();
-            foreach (app(MediaReferences::class)->resolve($principal, $workspace, $references) as $file) {
-                if ($this->mimeTypes !== null && ! StudioPicker::matchesMime($file['mimeType'], $this->mimeTypes)) {
-                    throw ValidationException::withMessages(['references' => __('media-studio::editor.unsupported_type')]);
-                }
-            }
-            StudioFolderScope::assert($workspace, $references, $this->evaluate($this->folderScope));
+            $files = StudioWorkspaceScope::resolve($workspace, $references);
+            $this->validateResolvedReferences($files, $workspace);
         } catch (HttpExceptionInterface $error) {
             if (! in_array($error->getStatusCode(), [403, 404, 422], true)) {
                 throw $error;
@@ -438,4 +500,13 @@ final class StudioMediaPicker extends Field
         }
     }
 
+    private function validateResolvedReferences(array $files, string|array $workspace): void
+    {
+        foreach ($files as $file) {
+            if ($this->mimeTypes !== null && ! StudioPicker::matchesMime($file['mimeType'], $this->mimeTypes)) {
+                throw ValidationException::withMessages(['references' => __('media-studio::editor.unsupported_type')]);
+            }
+        }
+        StudioWorkspaceScope::assertFolders($files, StudioWorkspaceScope::normalize($workspace)[0], $this->configuredStudioPickerFolders($workspace, $this->evaluate($this->initialFolder), $this->evaluate($this->folderScope)));
+    }
 }

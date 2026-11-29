@@ -28,6 +28,15 @@ final class StandaloneAccountsTest extends TestCase
         Notification::fake();
     }
 
+    public function test_guest_login_renders_the_standalone_auth_view(): void
+    {
+        Auth::guard('studio')->logout();
+
+        $this->get('/studio/auth/login')->assertOk()
+            ->assertSee('id="studio-auth"', false)
+            ->assertSee('mountStudioAuth', false);
+    }
+
     public function test_standalone_serves_lazy_preview_assets_but_not_build_metadata_or_paths(): void
     {
         $this->get('/studio/auth/assets/office-preview.js')->assertOk()->assertHeader('Content-Type', 'text/javascript; charset=utf-8');

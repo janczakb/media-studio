@@ -11,6 +11,8 @@ final class ResetLinkResponse implements FailedPasswordResetLinkRequestResponse,
 
     public function toResponse($request)
     {
-        return $request->wantsJson() ? response()->json(['message' => 'If that account exists, a password reset link has been sent.'], 202) : back()->with('status', 'If that account exists, a password reset link has been sent.');
+        $message = __('media-studio::pages.password_reset_sent');
+
+        return $request->wantsJson() ? response()->json(['message' => $message], 202) : back()->with('status', $message);
     }
 }

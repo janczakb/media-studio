@@ -99,7 +99,7 @@ The inbox automatically marks currently visible unread rows as read using one
 bounded request (maximum 120 IDs); overscan rows are excluded. This requires
 `notifications.manage`. Notification names open an available file preview.
 Author identity is resolved in a batch and timestamps use relative time.
-The primary rail shows a count capped at `9+`. Unread summaries have a 15-second
+The primary rail shows a count capped at `9+`. The badge stays at `9+` while ten or more unread notifications remain. **Mark all as read** clears unread notifications across all pages in the current workspace. Unread summaries have a 15-second
 scoped cache, invalidated after activity and read operations; client page caches
 retain at most eight pages and preserve the list during refresh.
 The existing inbox check still runs every 15 seconds in a visible tab and on

@@ -31,7 +31,7 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin);
   await page.evaluate(async ({options,fixtures}) => {
-    const {mountMediaStudio} = await import('/studio.js');
+    const {mountMediaStudio,StudioHttpError} = await import('/studio.js');
     if(fixtures.dictationUnsupported){Object.defineProperty(window,'SpeechRecognition',{configurable:true,value:undefined});Object.defineProperty(window,'webkitSpeechRecognition',{configurable:true,value:undefined});}
     if(fixtures.dictation){
       window.dictationTracksStopped=0;window.dictationStarts=0;
@@ -54,8 +54,11 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
       const id=String(index).padStart(3,'0');
       return {id,name:`Photo ${id}.svg`,kind:'file',mediaType:'image',mimeType:'image/svg+xml',size:1024,versionId:`v${id}`,updatedAt:'2026-11-06T00:00:00Z',revision:1,trashedAt:null,width:320,height:180,thumbnailUrl:fixtures.previewVariants&&index===2?null:'/filament.svg?thumb='+id,readOnly:index===2,...(fixtures.previewVariants?{previewUrl:index===0?'/rendition/'+id:null,thumbnailState:'ready',previewState:index===1&&fixtures.pendingPreview?'queued':'ready'}:{})};
     });
+    if(fixtures.starredLibrary)for(const entry of items)entry.starred=true;
+    if(fixtures.aspectDimensions)fixtures.aspectDimensions.forEach(([width,height],index)=>Object.assign(items[index],{width,height}));
     if(fixtures.intrinsicImage&&items[0])Object.assign(items[0],{width:4000,height:2000});
     const folders = fixtures.organize ? [{id:'folder',name:'Archive',kind:'folder',mediaType:null,mimeType:null,size:null,versionId:null,updatedAt:'2026-11-06T00:00:00Z',revision:1,trashedAt:null,starred:true,parent:null}] : [];
+    if(fixtures.pickerTree)folders.push({...folders[0],id:'child',name:'Approved child',parent:'folder',hasChildFolders:false});
     if(fixtures.video&&items[0])Object.assign(items[0],{mediaType:'video',mimeType:'video/webm',width:64,height:36,thumbnailUrl:null});
     if(fixtures.audio&&items[0])Object.assign(items[0],{name:'Recording.wav',mediaType:'audio',mimeType:'audio/wav',width:null,height:null,thumbnailUrl:null});
     const library = [...folders,...items];
@@ -144,7 +147,7 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
         return {items:matches.slice(start,end),nextCursor:end<matches.length?String(end):null,hasMore:end<matches.length};
       }}:{}),
       async workspaces() {workspaceRequests.push('list');return {items:fixtures.singleWorkspace?[workspaces[0]]:[...workspaces],canCreate:!fixtures.singleWorkspace,workspacesEnabled:!fixtures.singleWorkspace,workspaceIdentity:!!fixtures.workspaceIdentity,...(fixtures.brandingMetadata?{appearance:{primaryColor:'#17aa55'},viewer:{name:'Server user',email:'server@example.test'}}:{})};},
-      async workspace(id) {workspaceRequests.push(id);return workspaces.find(workspace=>workspace.id===id);},
+      async workspace(id) {workspaceRequests.push(id);if(fixtures.deniedWorkspace===id)throw new StudioHttpError(403,'Access revoked');return workspaces.find(workspace=>workspace.id===id);},
       ...(fixtures.workspacePeople?{
         async workspaceCreationCandidates(workspace,search,signal){window.peopleSearches??=[];window.peopleSearches.push(search);return {items:Array.from({length:20},(_,i)=>({id:String(i+1),type:'user',name:'Teammate '+(i+1),email:'team'+(i+1)+'@example.test',role:'viewer',canRemove:false}))};},
         async assignMember(workspace,value){window.peopleAssignments??=[];window.peopleAssignments.push({workspace,...value});},
@@ -160,7 +163,27 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
         const matches=direction==='previous'?visible.slice(0,index):visible.slice(index+1);
         return {items:direction==='previous'?matches.slice(-60):matches.slice(0,60),hasMore:matches.length>60};
       },
-      async details(_workspace,id) {if(fixtures.detailsDelay)await new Promise(resolve=>setTimeout(resolve,fixtures.detailsDelay));const entry=library.find(item=>item.id===id);if(!entry)throw new Error('Missing entry');return {...entry,parentId:entry.parent??null,metadata:{alt:'A test photograph',drawing:entry.drawing},createdAt:entry.updatedAt};},
+      ...(fixtures.aiLabelReview?{aiLabels:{
+        async review(workspace,id,state,revision){
+          window.aiLabelDecision={workspace,id,state,revision};
+          return {id,state,revision:revision+1};
+        },
+      }}:{}),
+      async details(_workspace,id) {
+        if(fixtures.detailsDelay)await new Promise(resolve=>setTimeout(resolve,fixtures.detailsDelay));
+        const entry=library.find(item=>item.id===id);
+        if(!entry)throw new Error('Missing entry');
+        const details={...entry,parentId:entry.parent??null,metadata:{alt:'A test photograph',drawing:entry.drawing},createdAt:entry.updatedAt};
+        if(fixtures.aiLabelReview){
+          details.tags=[{id:'manual',label:'Portfolio'}];
+          details.imageInsights={analysis:{
+            description:'Sample photograph',
+            tags:['Nature','Landscape'],
+            reviewableLabels:[{id:'33',name:'Nature',revision:2},{id:'34',name:'Landscape',revision:1}],
+          }};
+        }
+        return details;
+      },
       ...(fixtures.drawing ? {async update(_workspace, id, payload) {
         const entry = library.find(item => item.id === id);
         if (!entry || payload.revision !== entry.revision) throw new Error('Stale drawing');
@@ -173,7 +196,13 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
       async status(workspace,ids) {statusRequests.push({workspace,ids});return {items:items.filter(item=>ids.includes(item.id)).map(item=>({...item,previewState:'ready',previewUrl:'/rendition/'+item.id}))};},
       ...(fixtures.responsiveControls?{async browseChoices(_workspace,kind){return {items:kind==='tags'?[{id:'tag',label:'Campaign'}]:kind==='extensions'?[{id:'svg',label:'svg'}]:[{id:'en',label:'English'}],nextCursor:null};},archiveUrl(){return '/archive';},management:{async createShare(){throw new Error('Not used');}}}:{}),
       async createFolder() {throw new Error('Not used by browser fixtures');},
-      async upload() {throw new Error('Not used by browser fixtures');},
+      async upload(workspace,parent,file) {
+        if (!fixtures.pickerUpload) throw new Error('Not used by browser fixtures');
+        window.pickerUpload = {workspace,parent,name:file.name,mimeType:file.type};
+        const entry={...items[0],id:'uploaded',name:file.name,mimeType:file.type,versionId:'uploaded-version'};
+        items.push(entry);
+        return entry;
+      },
       contentUrl(_workspace,id,download=false) {contentRequests.push({id,download});return '/original/'+id+(download?'?download=1':'');},
       ...(fixtures.organize?{
         async star(workspace,id,starred){starRequests.push({workspace,id,starred});library.find(item=>item.id===id).starred=starred;return {starred};},
@@ -217,13 +246,13 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
     window.visits = visits;
     window.bulkRequests = bulkRequests;
     if(fixtures.legacyWorkspace)delete transport.workspace;
-    window.fixtureOptions={transport,onSelect:reference=>{window.selection=reference;},...options};
+    window.fixtureOptions={transport,onPickerLocationChange:location=>{(window.pickerLocations??=[]).push(location);},onSelect:reference=>{window.selection=reference;},onPickerSelectionChange:references=>{window.pickerSelection=references;},...options};
     if(fixtures.imageSDK)window.fixtureOptions.onPreviewReady=handle=>{window.previewController=handle;};
     if(fixtures.imageSDK)window.fixtureOptions.imagePreview={...(options.imagePreview??{}),onReady(handle){window.imageViewport=handle;if(handle)window.lastImageViewport=handle;},onViewport(state){window.imageViewportState=state;}};
     window.remountStudio=()=>{window.instance.destroy();window.instance=mountMediaStudio(document.querySelector('#studio'),window.fixtureOptions);};
     window.instance = mountMediaStudio(document.querySelector('#studio'), window.fixtureOptions);
   }, {options,fixtures});
-  await expect(page.locator('.fms-title-row h1')).toHaveText('All files');
+  await expect(page.locator('.fms-title-row h1')).toHaveText((options.pickerInitialLocation?.folderId==='child'&&options.workspaceIds?.includes(options.pickerInitialLocation.workspaceId)||fixtures.deniedWorkspace==='one'&&options.pickerWorkspaceFolders?.two?.initial==='child')?'Approved child':options.pickerScopedFolder==='folder'?'Archive':'All files');
   return {page,errors};
 }
 
@@ -630,9 +659,90 @@ test('visible cards poll pending previews after thumbnails are ready without dow
 });
 
 
+test('Favorites and Recent keep their header geometry in every frame of a browse transition',async()=>{
+  const {page,errors}=await preview(1280,{}, {files:120,organize:true,starredLibrary:true,browseDelay:140});
+  try{
+    const nav=page.getByRole('navigation',{name:'Library',exact:true});
+    await nav.getByRole('button',{name:'Favorites',exact:true}).click();
+    await expect(page.locator('.fms-title-count')).toHaveText('120 loaded');
+    const main=page.locator('.fms-main');
+    assert.ok(await main.evaluate(el=>el.scrollHeight>el.clientHeight));
+    const row=page.locator('.fms-title-row-compact');
+    await row.evaluate(el=>{
+      window.compactHeaderFrames=[];
+      const capture=()=>{
+        const rect=element=>{const b=element.getBoundingClientRect();return [b.x,b.y,b.height];};
+        window.compactHeaderFrames.push({
+          title:el.querySelector('h1').textContent,
+          geometry:[rect(el),rect(el.querySelector('h1')),rect(el.querySelector('.fms-toolbar-view button'))],
+        });
+        window.compactHeaderFrame=requestAnimationFrame(capture);
+      };
+      capture();
+    });
+    await nav.getByRole('button',{name:'Recent',exact:true}).click();
+    await expect(page.locator('.fms-title-count')).toHaveText('0 loaded');
+    await expect(page.locator('.fms-scroll')).toHaveAttribute('aria-busy','false');
+    await nav.getByRole('button',{name:'Favorites',exact:true}).click();
+    await expect(page.locator('.fms-scroll')).toHaveAttribute('aria-busy','false');
+    const frames=await page.evaluate(()=>{
+      cancelAnimationFrame(window.compactHeaderFrame);
+      return window.compactHeaderFrames;
+    });
+    assert.ok(frames.some(frame=>frame.title==='Recent'));
+    assert.ok(frames.length>5);
+    for(const frame of frames)assert.deepEqual(frame.geometry,frames[0].geometry,JSON.stringify(frame));
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+test('Recent to All files preserves title alignment while the full library loads',async()=>{
+  for(const width of [1440,390]){
+    const {page,errors}=await preview(width,{}, {files:120,organize:true,workspaceAccess:true,controls:true,browseDelay:180});
+    const choose=async name=>{
+      if(width===390)await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+      await page.getByRole('navigation',{name:'Library',exact:true}).getByRole('button',{name,exact:true}).click();
+    };
+    try{
+      await choose('Recent');
+      await expect(page.locator('.fms-scroll')).toHaveAttribute('aria-busy','false');
+      const row=page.locator('.fms-title-row');
+      await expect(row.getByRole('heading',{name:'Recent',exact:true})).toBeVisible();
+      await row.evaluate(el=>{
+        window.recentToFilesFrames=[];
+        const capture=()=>{
+          const pos=node=>{const b=node.getBoundingClientRect();return [b.x,b.y,b.height];};
+          const heading=el.querySelector('h1');
+          const toolbar=el.parentElement.querySelector('.fms-toolbar');
+          window.recentToFilesFrames.push({title:heading.textContent,geometry:[pos(el),pos(heading)],toolbar:toolbar?pos(toolbar):null});
+          window.recentToFilesFrame=requestAnimationFrame(capture);
+        };
+        capture();
+      });
+      await choose('All files');
+      await expect(page.locator('.fms-scroll')).toHaveAttribute('aria-busy','false');
+      await expect(page.getByRole('button',{name:'Preview: Photo 000.svg',exact:true})).toBeVisible();
+      const frames=await page.evaluate(async()=>{
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        cancelAnimationFrame(window.recentToFilesFrame);
+        return window.recentToFilesFrames;
+      });
+      const files=frames.filter(frame=>frame.title==='All files');
+      assert.ok(files.length>2);
+      for(const frame of files){
+        assert.deepEqual(frame.geometry,frames[0].geometry,JSON.stringify(frame));
+        assert.deepEqual(frame.toolbar,files[0].toolbar,JSON.stringify(frame));
+      }
+      assert.deepEqual(errors,[]);
+    }finally{await page.close();}
+  }
+});
+
 test('favorites toggle from card and preview while Recent records explicit openings only', async () => {
-  const {page,errors} = await preview(1440,{}, {files:4,organize:true});
+  const {page,errors} = await preview(1440,{}, {files:4,organize:true,workspaceAccess:true});
   try {
+    await expect(page.locator('.fms-member-stack')).toBeVisible();
     const actions = page.getByRole('button',{name:'More actions: Photo 002.svg',exact:true});
     await expect(page.getByRole('menu',{name:'More actions',exact:true})).toHaveCount(0);
     await actions.click();
@@ -642,9 +752,14 @@ test('favorites toggle from card and preview while Recent records explicit openi
     await page.keyboard.press('Escape');
     await page.getByRole('navigation',{name:'Library',exact:true}).getByRole('button',{name:'Favorites',exact:true}).click();
     await expect(page.locator('.fms-title-row h1')).toHaveText('Favorites');
+    await expect(page.locator('.fms-member-stack')).toHaveCount(0);
+    await expect(page.locator('.fms-library-header .fms-toolbar')).toHaveCount(0);
+    const titleRow=page.locator('.fms-title-row');
+    await expect(titleRow.getByRole('button',{name:'Layout',exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Preview: Photo 001.svg',exact:true})).toHaveCount(0);
     await page.getByRole('button',{name:'Folder: Archive',exact:true}).click();
     await expect(page.locator('.fms-title-row h1')).toHaveText('Archive');
+    await expect(page.locator('.fms-member-stack')).toBeVisible();
     assert.deepEqual(await page.evaluate(()=>window.testRequests.findLast(request=>request.query.view==='files').query),{view:'files',parent:'folder',search:''});
     await page.getByRole('navigation',{name:'Library',exact:true}).getByRole('button',{name:'Favorites',exact:true}).click();
     await page.getByRole('button',{name:'Preview: Photo 002.svg',exact:true}).click();
@@ -654,6 +769,9 @@ test('favorites toggle from card and preview while Recent records explicit openi
     await dialog.getByRole('button',{name:'Close',exact:true}).click();
     await expect(page.getByRole('button',{name:'Preview: Photo 002.svg',exact:true})).toHaveCount(0);
     await page.getByRole('navigation',{name:'Library',exact:true}).getByRole('button',{name:'Recent',exact:true}).click();
+    await expect(page.locator('.fms-member-stack')).toHaveCount(0);
+    await expect(page.locator('.fms-library-header .fms-toolbar')).toHaveCount(0);
+    await expect(titleRow.getByRole('button',{name:'Layout',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Preview: Photo 002.svg',exact:true}).click();
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('button',{name:'Next file',exact:true})).toBeDisabled();
@@ -662,6 +780,28 @@ test('favorites toggle from card and preview while Recent records explicit openi
     assert.deepEqual(await page.evaluate(()=>window.visits),[{workspace:'one',id:'002'}]);
     assert.ok(await page.evaluate(()=>window.neighborRequests.some(request=>request.query.view==='recent'&&request.query.parent===null)));
     assert.deepEqual(await page.evaluate(()=>window.starRequests),[{workspace:'one',id:'002',starred:true},{workspace:'one',id:'002',starred:false}]);
+
+    for(const width of [1440,390]){
+      await page.setViewportSize({width,height:900});
+      if(width===390)await expect(page.locator('.fms-shell')).toHaveClass(/is-navigation-compact/);
+      const measure=()=>titleRow.evaluate(row=>{
+        const layout=row.querySelector('.fms-toolbar-view button').getBoundingClientRect();
+        const title=row.querySelector('h1').getBoundingClientRect();
+        return [row.getBoundingClientRect().height,title.left,title.top,layout.left,layout.top];
+      });
+      const position=await measure();
+      const layout=await titleRow.getByRole('button',{name:'Layout',exact:true}).elementHandle();
+      const badge=await titleRow.locator('.fms-title-count').elementHandle();
+      for(const view of ['Favorites','Recent']){
+        if(width===390)await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+        await page.getByRole('navigation',{name:'Library',exact:true}).getByRole('button',{name:view,exact:true}).click();
+        await expect(titleRow.getByRole('heading',{name:view,exact:true})).toBeVisible();
+        await expect(titleRow.locator('.fms-title-count')).toBeVisible();
+        assert.equal(await titleRow.getByRole('button',{name:'Layout',exact:true}).evaluate((button,original)=>button===original,layout),true);
+        assert.equal(await titleRow.locator('.fms-title-count').evaluate((count,original)=>count===original,badge),true);
+        assert.deepEqual(await measure(),position);
+      }
+    }
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });
@@ -1007,6 +1147,20 @@ test('drawing text is entered at its image position and can be edited again', as
   } finally {await page.close();}
 });
 
+test('file preview rejects only the chosen AI label', async () => {
+  const {page,errors}=await preview(1440,{}, {files:1,aiLabelReview:true});
+  try {
+    await page.getByRole('button',{name:'Preview: Photo 000.svg',exact:true}).click();
+    const inspector=page.locator('.fms-preview-layout>.fms-inspector');
+    await inspector.getByRole('button',{name:'Reject AI label Nature',exact:true}).click();
+    await expect(inspector.getByText('Nature',{exact:true})).toHaveCount(0);
+    await expect(inspector.getByText('Landscape',{exact:true})).toBeVisible();
+    await expect(inspector.getByText('Portfolio',{exact:true})).toBeVisible();
+    assert.deepEqual(await page.evaluate(()=>window.aiLabelDecision),{workspace:'one',id:'33',state:'rejected',revision:2});
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+});
+
 test('horizontal wheel over the inspector never switches the selected photo', async () => {
   const {page,errors}=await preview(1440,{}, {files:3});
   try {
@@ -1118,6 +1272,49 @@ test('file comments support team mentions, resolving and confirmed deletion', as
     await expect(page.locator('.fms-comment')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
+});
+
+test('file information shortens irregular aspect ratios and preserves exact dimensions',async()=>{
+  const cases=[
+    {width:2695,height:1404,ratio:'≈ 1.92:1'},
+    {width:1404,height:2695,ratio:'≈ 1:1.92'},
+    {width:1920,height:1080,ratio:'16:9'},
+  ];
+  const {page,errors}=await preview(1440,{}, {files:cases.length,aspectDimensions:cases.map(({width,height})=>[width,height])});
+  try{
+    for(const [index,{width,height,ratio}] of cases.entries()){
+      await page.getByRole('button',{name:`Preview: Photo 00${index}.svg`,exact:true}).click();
+      const inspector=page.getByRole('region',{name:'File information',exact:true});
+      await expect(inspector.getByText(`${width} × ${height}`,{exact:true})).toBeVisible();
+      await expect(inspector.getByText(ratio,{exact:true})).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+for(const width of [1440,390])test(`preview comment filters open inside the panel at ${width}px`,async()=>{
+  const {page,errors}=await preview(width,{}, {files:1,comments:true});
+  try{
+    await page.getByRole('button',{name:'Preview: Photo 000.svg',exact:true}).click();
+    if(width===390)await page.locator('.fms-preview-actionbar').getByRole('button',{name:'Comments',exact:true}).click();
+    else await page.getByRole('tab',{name:'Comments',exact:true}).click();
+    const trigger=page.getByRole('button',{name:'Filter comments',exact:true});
+    await trigger.click();
+    const menu=page.getByRole('menu',{name:'Filter comments',exact:true});
+    const bounds=await trigger.boundingBox();
+    await expect.poll(async()=>{
+      const box=await menu.boundingBox();
+      return !!box&&box.x>=0&&box.x+box.width<=bounds.x+bounds.width+1;
+    }).toBe(true);
+    for(const name of ['All','Open','Resolved'])await expect(menu.getByRole('menuitemradio',{name,exact:true})).toBeVisible();
+    await menu.getByRole('menuitemradio',{name:'Resolved',exact:true}).click();
+    await expect(menu).toHaveCount(0);
+    await trigger.click();
+    await expect(menu.getByRole('menuitemradio',{name:'Resolved',exact:true})).toHaveAttribute('aria-checked','true');
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
 });
 
 test('comments use cursor infinite loading, virtual rows and a sticky information header', async()=>{
@@ -1311,11 +1508,32 @@ test('assistant stays optional and streams saved chats with a preview context',a
   const creatorOptions=page.locator('.fms-assistant-customize-dialog .fc-options');
   await creatorOptions.hover();await page.mouse.wheel(0,500);
   await expect.poll(()=>creatorOptions.evaluate(el=>el.scrollTop)).toBeGreaterThan(100);
+  await page.getByRole('tablist',{name:'Appearance category'}).getByRole('tab',{name:'Body',exact:true}).click();
+  await page.getByRole('tab',{name:'Color',exact:true}).click();
+  const colors=page.getByRole('group',{name:'Body color',exact:true}).getByRole('button');
+  await expect(colors).toHaveCount(12);
+  const swatch=await colors.first().boundingBox();
+  assert.ok(Math.abs(swatch.width-swatch.height)<1);
+  await page.getByRole('tab',{name:'Details',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Leaf',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Orbit',exact:true})).toHaveCount(0);
+  await page.getByRole('tab',{name:'Body',exact:true}).click();
   await page.getByRole('tab',{name:'Shape',exact:true}).click();
+  const shapeOptions=page.getByRole('group',{name:'Silhouette',exact:true});
+  const tiles=await shapeOptions.getByRole('button').evaluateAll(buttons=>buttons.slice(0,4).map(button=>{
+   const {x,y,width,height}=button.getBoundingClientRect();return {x,y,width,height};
+  }));
+  assert.ok(tiles.every(tile=>Math.abs(tile.width-tile.height)<1));
+  assert.equal(tiles[0].y,tiles[2].y);assert.ok(tiles[3].y>tiles[0].y);
+  await shapeOptions.getByRole('button',{name:'Hexagon',exact:true}).click();
   await page.getByRole('button',{name:'Edit name',exact:true}).click();
-  await page.getByRole('textbox',{name:'Assistant name',exact:true}).fill('Nova');
-  await page.getByRole('button',{name:'shape: hexagon',exact:true}).click();
-  await page.getByRole('button',{name:'Save',exact:true}).click();
+  const rename=page.getByRole('dialog',{name:'Edit assistant name',exact:true});
+  await rename.getByRole('textbox',{name:'Assistant name',exact:true}).fill('Nova',{timeout:3000});
+  await rename.getByRole('button',{name:'Save',exact:true}).click({timeout:5000});
+  await expect(rename).toBeHidden();
+  await expect(shapeOptions.getByRole('button',{name:'Hexagon',exact:true})).toHaveAttribute('aria-pressed','true');
+  assert.equal(await page.evaluate(()=>window.assistantProfile.character.shape),'bloom');
+  await page.getByRole('dialog',{name:'Customize assistant',exact:true}).getByRole('button',{name:'Save',exact:true}).click();
   await expect(page.locator('.fms-assistant-profile-trigger')).toContainText('Nova');
   assert.equal(await page.evaluate(()=>window.assistantProfile.character.shape),'hexagon');
   const trigger=page.locator('.fms-assistant-model .select__trigger');
@@ -1392,7 +1610,7 @@ test('assistant narrow layout keeps model controls readable and composer inside 
     await page.keyboard.press('Escape');
     await page.getByRole('button',{name:'Customize',exact:true}).click();
     await expect(page.getByRole('dialog',{name:'Customize assistant',exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'shape: hexagon',exact:true}).click();
+    await page.getByRole('button',{name:'Hexagon',exact:true}).click();
     await page.getByRole('button',{name:'Cancel',exact:true}).click();
     const composer=await page.locator('.fms-assistant-composer').boundingBox();
     assert.ok(composer.x>=0&&composer.x+composer.width<=391&&composer.y+composer.height<=900);
@@ -1724,6 +1942,36 @@ test('native directory supplies primary color and viewer without a React profile
 });
 
 
+test('workspace settings copies its public ID and supports manual copy when denied',async()=>{
+ const {page,errors}=await preview(390,{}, {workspaceSettings:true});
+ try{
+  await page.evaluate(()=>{
+   Object.defineProperty(navigator,'clipboard',{value:{
+    async writeText(value){
+     if(window.denyClipboard)throw new DOMException('Clipboard denied','NotAllowedError');
+     window.copiedWorkspaceId=value;
+    },
+   }});
+  });
+  await page.getByRole('button',{name:'Account menu',exact:true}).click();
+  await page.getByRole('menuitem',{name:'Workspaces · Settings',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Workspace settings',exact:true});
+  const id=dialog.getByRole('textbox',{name:'Workspace ID',exact:true});
+  const copy=dialog.getByRole('button',{name:'Copy workspace ID',exact:true});
+  await expect(id).toHaveValue('one');
+  await expect(id).not.toBeEditable();
+  await copy.click();
+  await expect(dialog.getByRole('status')).toHaveText('Workspace ID copied');
+  assert.equal(await page.evaluate(()=>window.copiedWorkspaceId),'one');
+  await page.evaluate(()=>{window.denyClipboard=true;});
+  await copy.click();
+  await expect(dialog.getByRole('status')).toContainText('Copy the selected ID manually');
+  await expect(id).toBeFocused();
+  assert.equal(await id.evaluate(input=>input.selectionEnd-input.selectionStart),3);
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
+
 test('workspace settings uses a separate confirmed move-or-delete flow and keeps progress',async()=>{
  const {page,errors}=await preview(1440,{}, {workspaceSettings:true});try{
   await page.getByRole('button',{name:'Account menu',exact:true}).click();await page.getByRole('menuitem',{name:'Workspaces · Settings',exact:true}).click();
@@ -1954,15 +2202,21 @@ test('one dock survives preview close and Comments to AI keeps media geometry an
  try{
   const dock=page.locator('.fms-preview-actionbar');
   await expect(dock.getByRole('button',{name:'Create',exact:true})).toBeVisible();
+  const centerOffset=()=>dock.evaluate(el=>{const rect=el.getBoundingClientRect();return Math.abs(rect.x+rect.width/2-window.innerWidth/2);});
+  await expect.poll(centerOffset).toBeLessThan(1);
   await dock.evaluate(el=>{window.persistentDock=el;});
   await dock.getByRole('button',{name:'Search by name…',exact:true}).click();
-  await expect(page.locator('.fms-header-search input')).toBeFocused();
+  const searchDialog=page.locator('.fms-spotlight-dialog');
+  await expect(searchDialog.locator('input').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(searchDialog).toBeHidden();
   await dock.getByRole('button',{name:'Create',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'Create',exact:true}).getByRole('button',{name:'Upload files',exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'Preview: Photo 000.svg',exact:true}).click();
   const actions=page.locator('.fms-preview-actionbar');
   await actions.getByRole('button',{name:'Comments',exact:true}).click();
+  await expect.poll(centerOffset).toBeLessThan(1);
   const input=page.getByRole('textbox',{name:'Add a comment',exact:true});
   await input.fill('Unsent comment draft');await input.evaluate(el=>{window.commentDraftNode=el;});
   const before=await page.locator('.fms-preview-stage').boundingBox();
@@ -2493,8 +2747,13 @@ for(const width of [390,1440])test(`library toolbar has balanced gutters and bac
   const header=page.locator('.fms-header');
   await expect(header.getByRole('button',{name:'Back',exact:true})).toHaveCount(0);
   const padding=await page.locator('.fms-toolbar').evaluate(el=>({top:getComputedStyle(el).paddingTop,bottom:getComputedStyle(el).paddingBottom}));
-  assert.equal(padding.top,padding.bottom);assert.notEqual(padding.top,'0px');
-  const gaps=await page.locator('.fms-toolbar').evaluate(el=>{const bar=el.getBoundingClientRect(),button=el.querySelector('button').getBoundingClientRect();return {top:button.top-bar.top,bottom:bar.bottom-button.bottom};});assert.ok(gaps.top>=9);assert.ok(Math.abs(gaps.top-gaps.bottom)<=1);
+  assert.deepEqual(padding,{top:'7px',bottom:'7px'});
+  const titleToFilterGap=await page.locator('.fms-toolbar-files').evaluate(toolbar=>{
+   const title=toolbar.closest('.fms-library-header').querySelector('.fms-title-heading');
+   return toolbar.querySelector('button').getBoundingClientRect().top-title.getBoundingClientRect().bottom;
+  });
+  assert.ok(titleToFilterGap>=0&&titleToFilterGap<=12,JSON.stringify({titleToFilterGap}));
+  const gaps=await page.locator('.fms-toolbar').evaluate(el=>{const bar=el.getBoundingClientRect(),button=el.querySelector('button').getBoundingClientRect();return {top:button.top-bar.top,bottom:bar.bottom-button.bottom};});assert.ok(gaps.top>=7);assert.ok(Math.abs(gaps.top-gaps.bottom)<=1);
   await page.getByRole('button',{name:'Folder: Archive',exact:true}).click();
   await expect(header.getByRole('button',{name:'Back',exact:true})).toBeVisible();
   await header.getByRole('button',{name:'Back',exact:true}).click();
@@ -2509,13 +2768,40 @@ for(const files of [4,60])test(`library action dock stays at the panel bottom wi
  try{
   const main=page.locator('.fms-main'),dock=page.getByRole('toolbar',{name:'File actions',exact:true});
   await expect(dock).toBeVisible();
-  const gap=()=>dock.evaluate(el=>el.closest('.fms-main').getBoundingClientRect().bottom-el.getBoundingClientRect().bottom);
+  const gap=()=>dock.evaluate(el=>el.closest('.fms-shell').getBoundingClientRect().bottom-el.getBoundingClientRect().bottom);
   await expect.poll(gap).toBe(14);
   if(files>4){await main.evaluate(el=>{el.scrollTop=400;});await expect.poll(gap).toBe(14);}
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
 
+
+for(const width of [390,1440])test(`Photos aligns its toolbar and keeps uploads in the dock at ${width}px`,async()=>{
+ const {page,errors}=await preview(width,{}, {files:4,workspaceAccess:true,memberCount:10});
+ try{
+  const header=page.locator('.fms-header');
+  const toolbar=page.locator('.fms-photos-toolbar');
+  await expect(page.locator('.fms-member-stack')).toBeVisible();
+  const actions=page.locator('.fms-library-actions');
+  if(width===390){
+   await expect(actions.getByRole('button',{name:'Create',exact:true})).toBeVisible();
+   await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+  }else{
+   await expect(actions.getByRole('button',{name:'Upload',exact:true})).toBeVisible();
+  }
+  await page.getByRole('navigation',{name:'Library',exact:true}).getByRole('button',{name:'Photos',exact:true}).click();
+  await expect(toolbar.getByRole('tablist',{name:'Timeline scale',exact:true})).toBeVisible();
+  await expect(page.locator('.fms-member-stack,.fms-library-actions')).toHaveCount(0);
+  await expect(header.getByRole('button',{name:'Account menu',exact:true})).toBeVisible();
+  const gutter=await header.evaluate(el=>getComputedStyle(el).paddingInlineStart);
+  await expect(toolbar).toHaveCSS('padding-left',gutter);
+  await expect(toolbar).toHaveCSS('padding-right',gutter);
+  const dock=page.locator('.fms-preview-actionbar');
+  await dock.getByRole('button',{name:'Create',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'Create',exact:true}).getByRole('button',{name:'Upload files',exact:true})).toBeVisible();
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
 
 test('workspace header shows at most three avatars followed by the grey more control',async()=>{
  const {page,errors}=await preview(1440,{}, {workspaceAccess:true,memberCount:10});
@@ -2528,4 +2814,110 @@ test('workspace header shows at most three avatars followed by the grey more con
   await expect(page.getByRole('dialog',{name:'Workspace members',exact:true})).toBeVisible();
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
+});
+
+
+test('picker folder navigation is opt-in, scoped, responsive and read-only',async()=>{
+ for(const width of [1440,390]){
+  const {page,errors}=await preview(width,{mode:'picker',workspaceId:'one',pickerScopedFolder:'folder',layout:{picker:'folders'}},{organize:true,pickerTree:true});
+  try{
+   const shell=page.locator('.fms-shell');
+   if(width===390)await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+   const sidebar=page.locator('.fms-sidebar');
+   await expect(sidebar.getByRole('button',{name:'Archive',exact:true})).toBeVisible();
+   await expect(sidebar.getByRole('button',{name:'Approved child',exact:true})).toBeVisible();
+   await expect(sidebar.getByRole('button',{name:'All files',exact:true})).toHaveCount(0);
+   await expect(sidebar.locator('[data-move-folder]')).toHaveCount(0);
+   await sidebar.getByRole('button',{name:'Approved child',exact:true}).click();
+   await expect.poll(()=>page.evaluate(()=>window.testRequests.at(-1)?.query.parent)).toBe('child');
+   const requests=await page.evaluate(()=>window.testRequests);
+   assert(requests.filter(request=>request.query.view==='folders').every(request=>request.query.parent!==null));
+   if(width===390)await expect(shell).not.toHaveClass(/is-navigation-open/);
+   assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+ }
+});
+
+test('picker workspace selector moves into the sidebar and stays within the PHP allowlist',async()=>{
+ const {page,errors}=await preview(1440,{mode:'picker',workspaceIds:['one','two'],pickerSelectionLimit:2,layout:{picker:'workspaces'}},{files:2});
+ try{
+  const sidebar=page.locator('.fms-sidebar');
+  const selector=sidebar.getByRole('button',{name:/Workspaces/});
+  await expect(selector).toBeVisible();
+  await page.getByRole('button',{name:'Preview: Photo 000.svg',exact:true}).hover();
+  await page.locator('.fms-entry').filter({has:page.getByRole('checkbox',{name:'Select: Photo 000.svg',exact:true})}).locator('.checkbox__control').click();
+  await selector.click();
+  await page.getByRole('option',{name:'Campaign',exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.testRequests.at(-1)?.workspace)).toBe('two');
+  await page.getByRole('button',{name:'Preview: Photo 001.svg',exact:true}).hover();
+  await page.locator('.fms-entry').filter({has:page.getByRole('checkbox',{name:'Select: Photo 001.svg',exact:true})}).locator('.checkbox__control').click();
+  assert.deepEqual(await page.evaluate(()=>window.pickerSelection.map(file=>file.workspaceId)),['one','two']);
+  assert.deepEqual(await page.evaluate(()=>window.workspaceRequests),['one','two']);
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
+
+
+test('picker restores an allowed workspace and reports settled folder navigation without duplicate writes',async()=>{
+ const {page,errors}=await preview(1440,{mode:'picker',workspaceIds:['one','two'],pickerInitialLocation:{workspaceId:'two',folderId:'child'},layout:{picker:'workspaces'}},{files:2,organize:true,pickerTree:true});
+ try{
+  await expect.poll(()=>page.evaluate(()=>window.testRequests.some(request=>request.workspace==='two'&&request.query.parent==='child'))).toBe(true);
+  await expect.poll(()=>page.evaluate(()=>window.pickerLocations?.at(-1))).toEqual({workspaceId:'two',folderId:'child'});
+  const locations=await page.evaluate(()=>window.pickerLocations);
+  assert.equal(locations.length,1);
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+ const {page:fallbackPage}=await preview(1440,{mode:'picker',workspaceIds:['one'],pickerInitialLocation:{workspaceId:'forbidden',folderId:'child'}},{files:1});
+ try{await expect.poll(()=>fallbackPage.evaluate(()=>window.pickerLocations?.at(-1))).toEqual({workspaceId:'one',folderId:null});}
+ finally{await fallbackPage.close();}
+});
+
+
+test('picker falls back to an accessible configured workspace without keeping another workspace folder',async()=>{
+ const {page,errors}=await preview(1440,{mode:'picker',workspaceIds:['one','two'],pickerInitialFolder:'folder',pickerWorkspaceFolders:{two:{initial:'child'}},layout:{picker:'workspaces'}},{deniedWorkspace:'one',files:2,organize:true,pickerTree:true});
+ try{
+  await expect.poll(()=>page.evaluate(()=>window.pickerLocations?.at(-1))).toEqual({workspaceId:'two',folderId:'child'});
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
+
+test('picker upload respects PHP intent, workspace capabilities and MIME rules',async()=>{
+ for(const [workspaceId,enabled,visible] of [['one',false,false],['two',true,false],['one',true,true]]){
+  const {page,errors}=await preview(1440,{mode:'picker',workspaceId,upload:{enabled},pickerMimeTypes:['image/*']},{files:1,pickerUpload:true});
+  try {
+   const upload=page.getByRole('button',{name:'Upload files',exact:true});
+   await expect(upload).toHaveCount(visible ? 1 : 0);
+   await expect(page.getByRole('button',{name:'Create',exact:true})).toHaveCount(0);
+   const input=page.locator('input[type=file]:not([webkitdirectory])');
+   await input.setInputFiles({name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('notes')});
+   assert.equal(await page.evaluate(()=>window.pickerUpload),undefined);
+   if(visible){
+    const chooser=page.waitForEvent('filechooser');
+    await upload.click();
+    await (await chooser).setFiles({name:'new.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
+    await expect.poll(()=>page.evaluate(()=>window.pickerUpload)).toEqual({workspace:'one',parent:null,name:'new.png',mimeType:'image/png'});
+    await expect(page.getByRole('button',{name:'Preview: new.png',exact:true})).toBeVisible();
+   }
+   assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+ }
+});
+
+test('picker sticky toolbar has equal vertical gutters and the Studio logo accepts a panel URL',async()=>{
+ for (const width of [390,1440]){
+  const {page}=await preview(width,{mode:'picker'},{files:60,controls:true});
+  try {
+   const padding=await page.locator('.fms-library-sticky .fms-toolbar').evaluate(el=>[getComputedStyle(el).paddingTop,getComputedStyle(el).paddingBottom]);
+   assert.deepEqual(padding,['10px','10px']);
+   const heights=await page.locator('.fms-host').evaluate(host=>{
+    host.parentElement.style.height='360px';
+    return [host.clientHeight,host.parentElement.clientHeight];
+   });
+   assert.deepEqual(heights,[360,360]);
+  } finally {await page.close();}
+ }
+ const {page}=await preview(1440,{branding:{logoHref:'/admin',logoLabel:'Back to admin'}},{files:1});
+ try {
+  await expect(page.getByRole('link',{name:'Back to admin'})).toHaveAttribute('href','/admin');
+ } finally {await page.close();}
 });

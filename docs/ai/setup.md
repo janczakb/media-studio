@@ -58,3 +58,7 @@ adapter; mounting it for browsing does not transfer ownership to an AI processor
 
 Use [operations](/ai/operations) for queue timeouts, failure handling and quotas.
 Use [the provider guide](/ai/providers) to choose the correct credential namespace.
+
+For semantic search, start with the [index setup and smoke test](/semantic-search#configure-and-verify-the-index).
+It uses the Meilisearch embedder and can be enabled independently from assistant
+chat, OCR and visual tagging.

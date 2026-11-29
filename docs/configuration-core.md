@@ -68,6 +68,7 @@ Examples and operational requirements: [read the guide](/embedding).
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
+| `appearance.logo_href` | `null` | Optional destination for the standalone Studio logo link. |
 | `appearance.primary_color` | `"#0866ff"` | Default Studio interface accent; instance branding can override presentation. |
 ## Routes
 
@@ -184,9 +185,10 @@ Examples and operational requirements: [read the guide](/cache).
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `cache.store` | `null` | Laravel store for Studio's catalog cache; null inherits the application default. |
+| `cache.store` | `null` | Global Laravel store for Studio caches, navigation preferences and default subsystem locks; null inherits the application default. |
 | `cache.prefix` | `"fms"` | Cache-key namespace; retain isolation between installations. |
 | `cache.catalog_ttl` | `300` | Catalog cache lifetime in seconds. |
+| `cache.picker_location_ttl` | `2592000` | Default lifetime in seconds for opt-in picker location preferences. |
 ## Trash
 
 Examples and operational requirements: [read the guide](/trash).
