@@ -14,7 +14,7 @@ Personal noncommercial use and evaluation are free. For business production, [pu
 The public source-available distribution contains the Laravel integration, Media Core and prebuilt browser assets. Install [useflex/media-studio from Packagist](https://packagist.org/packages/useflex/media-studio):
 
 ```bash
-composer require useflex/media-studio:^0.1.0
+composer require useflex/media-studio
 php artisan vendor:publish --tag=media-studio-assets --force
 php artisan vendor:publish --tag=media-studio-config
 php artisan vendor:publish --tag=media-studio-migrations

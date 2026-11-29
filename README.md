@@ -284,7 +284,7 @@ The in-app assistant, external MCP access and Boost's development skill serve di
 **Start with the [installation guide](https://studio.bjanczak.com/installation).** The source-available Composer package includes the Laravel integration, Media Core and matching prebuilt browser assets. No Node.js build is required to install it.
 
 ```bash
-composer require useflex/media-studio:^0.1.0
+composer require useflex/media-studio
 php artisan vendor:publish --tag=media-studio-config
 php artisan vendor:publish --tag=media-studio-migrations
 php artisan vendor:publish --tag=media-studio-assets --force
