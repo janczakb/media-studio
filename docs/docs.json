@@ -627,7 +627,13 @@
   },
   "seo": {
     "metatags": {
-      "canonical": "https://studio.bjanczak.com"
+      "canonical": "https://studio.bjanczak.com",
+      "og:image": "https://raw.githubusercontent.com/janczakb/media-studio/main/art/media-studio-product.webp?v=rounded-1",
+      "og:image:width": "3840",
+      "og:image:height": "2160",
+      "twitter:image": "https://raw.githubusercontent.com/janczakb/media-studio/main/art/media-studio-product.webp?v=rounded-1",
+      "twitter:image:width": "3840",
+      "twitter:image:height": "2160"
     }
   },
   "favicon": "/art/favicon-folder.svg",
