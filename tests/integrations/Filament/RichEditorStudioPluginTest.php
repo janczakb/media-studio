@@ -42,6 +42,7 @@ use UseFlex\MediaStudio\Integrations\Filament\RichEditorStudioPlugin;
 use UseFlex\MediaStudio\Integrations\Filament\StudioMediaPicker;
 use UseFlex\MediaStudio\Integrations\Filament\StudioPicker;
 use UseFlex\MediaStudio\Integrations\Filament\StudioReference;
+use UseFlex\MediaStudio\Library\MediaReferences;
 use UseFlex\MediaStudio\Tests\TestCase;
 
 final class RichEditorStudioPluginTest extends TestCase
@@ -355,6 +356,68 @@ final class RichEditorStudioPluginTest extends TestCase
             ->set('data.gallery', [])->call('save')->assertHasNoErrors();
         $this->assertDatabaseCount('fms_usages', 0);
         $this->assertDatabaseCount('fms_asset_versions', 2);
+    }
+
+    public function test_removing_a_product_image_preserves_the_article_usage_and_original(): void
+    {
+        DatabaseSchema::create('studio_gallery_owners', function (Blueprint $table): void {
+            $table->id();
+            $table->text('body')->nullable();
+        });
+        $product = new StudioGalleryOwnerFixture;
+        $product->saveOrFail();
+        $article = new StudioGalleryOwnerFixture;
+        $article->saveOrFail();
+        config()->set('media-studio.usage_owners', ['studio-gallery' => StudioGalleryOwnerFixture::class]);
+        Gate::define('update', fn ($actor, StudioGalleryOwnerFixture $record): bool => $record->is($product) || $record->is($article));
+
+        $workspace = $this->workspace();
+        $file = $this->withHeader('Idempotency-Key', 'product-article-image')->postJson($this->url($workspace, 'uploads'), [
+            'file' => UploadedFile::fake()->image('shared.png'),
+        ])->assertCreated()->json();
+        $entry = 'entries/'.$file['id'];
+        $key = $file['id'].':'.$file['versionId'];
+        $contentUrl = url($this->url($workspace, $entry.'/versions/'.$file['versionId'].'/content'));
+        $original = $this->get($contentUrl)->assertOk()->streamedContent();
+        $picker = Livewire::test(StudioUsageGalleryFixture::class, ['workspace' => $workspace, 'owner' => $product])
+            ->set('data.gallery', [$key])->call('save')->assertHasNoErrors();
+
+        $actor = auth()->user();
+        $references = app(MediaReferences::class);
+        DB::transaction(function () use ($article, $actor, $references, $workspace, $key, $file): void {
+            $article->body = '<img data-id="'.$workspace.':'.$key.'" alt="Shared photo">';
+            $article->saveOrFail();
+            $references->sync($actor, $article, 'body', $workspace, [
+                ['assetId' => $file['id'], 'versionId' => $file['versionId'], 'slot' => 'image-0'],
+            ]);
+        });
+
+        $picker->call('callSchemaComponentMethod', 'form.gallery', 'removeStudioMedia', [0])
+            ->call('save')->assertHasNoErrors();
+        $this->assertSame([], $references->linked($actor, $product, 'gallery', $workspace));
+        $this->assertSame([['assetId' => $file['id'], 'versionId' => $file['versionId']]], $references->linked($actor, $article, 'body', $workspace));
+        $this->assertDatabaseCount('fms_asset_versions', 1);
+
+        $rendered = RichContentRenderer::make($article->fresh()->body)
+            ->plugins([new RichEditorStudioPlugin($workspace, '/studio.js', persistAttachmentIds: true)])
+            ->toHtml();
+        $this->assertStringContainsString('src="'.$contentUrl.'"', $rendered);
+        $this->get($contentUrl)->assertOk()->assertStreamedContent($original);
+        $this->postJson($this->url($workspace, $entry.'/trash'), ['revision' => $file['revision']])->assertConflict();
+
+        DB::transaction(function () use ($article, $actor, $references, $workspace): void {
+            $article->body = '<p>Article without an image</p>';
+            $article->saveOrFail();
+            $references->sync($actor, $article, 'body', $workspace, []);
+        });
+        $this->assertDatabaseCount('fms_usages', 0);
+        $this->get($contentUrl)->assertOk()->assertStreamedContent($original);
+
+        $revision = $this->postJson($this->url($workspace, $entry.'/trash'), ['revision' => $file['revision']])
+            ->assertOk()->json('revision');
+        $this->get($contentUrl)->assertNotFound();
+        $this->postJson($this->url($workspace, $entry.'/restore'), ['revision' => $revision])->assertOk();
+        $this->get($contentUrl)->assertOk()->assertStreamedContent($original);
     }
 
     public function test_native_action_rejects_a_reference_from_another_workspace(): void

@@ -95,6 +95,65 @@ Use the column-backed configuration above if you need the field value in the
 model's attributes. For selections across several workspaces, use an ordered
 JSON field and manage the reference lifecycle in your application.
 
+## Reuse one image in a product and an article
+
+Select an existing Studio image in a product gallery, then insert the same image
+in another record's [RichEditor](/filament-rich-editor). Both records can use
+one stored original. Remove the image from the product field and save the
+product. When you reload the article, its image still renders as long as its
+asset version remains available and the reader has access.
+
+| Action | Effect on the article |
+| --- | --- |
+| Remove the image from the product field and save | The product drops its reference. The article keeps using the same file. |
+| Choose **Move to trash** in Studio while the article has a registered usage | Studio blocks the operation with a conflict. |
+| Trash the file when neither record has a registered usage | Studio can trash it. Authenticated Studio content URLs stop serving the image while it is in Trash. |
+| Restore the file before permanent cleanup | The same private version URL works again if the version is still available and the reader has access. Deleted share links stay deleted. |
+
+### Protect a RichEditor image from deletion
+
+Register the article independently of the product in `media-studio.usage_owners`.
+Store the article's body and synchronize the images it still contains in the
+same transaction. Use [private attachment IDs](/filament-rich-editor#persist-private-attachment-ids)
+to keep the workspace, asset and version identity in RichEditor content.
+An embedded URL or attachment ID alone leaves the usage registry unchanged.
+
+For a single-workspace article, this example assumes your save handler has
+validated the editor content and collected its Studio image references. Each
+reference contains `assetId`, `versionId` and an optional `rendition`. Resolve
+the workspace from the article on the server and reject attachment IDs that
+belong to another workspace. Pass all images still present in the body on
+every save. Studio checks access to the workspace and resolves the references
+again before writing usage records.
+
+```php
+use Illuminate\Support\Facades\DB;
+use UseFlex\MediaStudio\Library\MediaReferences;
+
+DB::transaction(function () use ($actor, $article, $body, $workspaceId, $images): void {
+    $article->body = $body;
+    $article->saveOrFail();
+
+    $references = [];
+    foreach (array_values($images) as $index => $image) {
+        $references[] = [...$image, 'slot' => 'image-'.$index];
+    }
+
+    app(MediaReferences::class)->sync(
+        actor: $actor,
+        owner: $article,
+        attribute: 'body',
+        workspaceId: $workspaceId,
+        references: $references,
+    );
+});
+```
+
+An empty image list releases the article's usages for `body`. Studio leaves the
+asset in the library, even when the last usage is removed. See [Trash, restore
+and retention](/trash#shared-files-and-application-references) for the separate
+deletion workflow.
+
 ## Deleted or unavailable media
 
 Deleted Studio files are removed from the field selection when the form loads

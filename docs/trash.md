@@ -13,6 +13,20 @@ Files with a ready thumbnail show it in the Trash list. The browser loads only t
 
 Trashing deletes every share/publish link directly containing an affected entry, including links to descendants. A selection link containing both removed and remaining files is deleted as a whole. Restore never revives deleted links. Shared archive downloads are invalidated; object receipts remain for asynchronous cleanup. Private original/preview/download requests recheck the current entry state. Existing links to already-trashed entries are denied immediately and removed by bounded maintenance.
 
+## Shared files and application references
+
+Removing an image from an application form leaves the asset in the library.
+When you move a managed asset to Trash in Studio, the operation is blocked if
+there are registered usages. A URL embedded in a web page or an editor does not
+register a usage by itself. If the asset is trashed, authenticated Studio content
+requests stop serving it. Restoring the asset can restore access to the same
+private version URL. Publish links that were deleted on trashing stay deleted.
+
+See [Reuse one image in a product and an article](/filament-media-references#reuse-one-image-in-a-product-and-an-article)
+for how to track usages across application records.
+
+## Permanent deletion and retention
+
 Permanent deletion is opt-in. To keep deleted items for 30 days and send cleanup work to a dedicated queue, add these settings to `config/media-studio.php`.
 
 ```php

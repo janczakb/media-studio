@@ -94,6 +94,10 @@ rendition, without generating a responsive set. Use the Studio picker for
 attachments. The Studio attachment provider rejects direct native file uploads
 and leaves deletion of shared Studio media to its normal lifecycle.
 
+To protect embedded files from being trashed in Studio, register usages when
+saving the owning article. The attachment ID is used for delivery and does not
+write a usage record. See [Reuse one image in a product and an article](/filament-media-references#reuse-one-image-in-a-product-and-an-article).
+
 ## Responsive images in RichEditor
 
 The native RichEditor image schema uses `img`, rather than a `picture` node.
