@@ -84,7 +84,10 @@ jobs:
         run: |
           docker run --rm -d --name studio-ci-s3 -p 127.0.0.1::9090 adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
           s3_address="$(docker port studio-ci-s3 9090/tcp)"
-          curl --fail --silent --retry 15 --retry-delay 1 --retry-connrefused --max-time 3 "http://$s3_address/favicon.ico"
+          if ! curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors --max-time 3 "http://$s3_address/favicon.ico" --output /dev/null; then
+            docker logs studio-ci-s3
+            exit 1
+          fi
           printf 'STUDIO_CI_S3_PORT=%s\n' "${s3_address##*:}" >> "$GITHUB_ENV"
       - name: Verify concurrent uploads on MySQL and S3
         env:
@@ -108,5 +111,5 @@ jobs:
       - run: npm --prefix packages/browser-extension run build
       - run: npx playwright install --with-deps chromium
       # Exercise the same prebuilt Studio assets users receive through Composer.
-      - run: node --test tests/browser/management.test.mjs tests/browser/members.test.mjs tests/browser/photos.test.mjs
+      - run: node --test --test-concurrency=1 tests/browser/management.test.mjs tests/browser/members.test.mjs tests/browser/photos.test.mjs
       - run: npm --prefix packages/browser-extension test

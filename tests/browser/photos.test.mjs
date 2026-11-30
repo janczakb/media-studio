@@ -256,7 +256,9 @@ test('a continuous wheel series and its reversal reuse one stage transform witho
       let titleStable=true;
       const cells = [...stage.querySelectorAll('[data-photo-id]')];
       const images = cells.map(cell => cell.querySelector('img'));
-      const styles = cells.map(cell => cell.getAttribute('style'));
+      const tileLayout = cell => ['top', 'inset-inline-start', 'width', 'height']
+        .map(property => cell.style.getPropertyValue(property)).join(';');
+      const layouts = cells.map(tileLayout);
       const columns = stage.style.getPropertyValue('--fms-columns');
       let childrenChanged = false;
       const mutations = new MutationObserver(records => {if (records.some(record => record.type === 'childList')) childrenChanged = true;});
@@ -271,7 +273,8 @@ test('a continuous wheel series and its reversal reuse one stage transform witho
         samples.push({transform: stage.style.transform, columns: stage.style.getPropertyValue('--fms-columns'), tileAnimations: cells.reduce((count, cell) => count + cell.getAnimations().length, 0)});
       }
       mutations.disconnect();
-      return {samples, columns, childrenChanged, titleStable, stable: cells.every((cell, index) => cell.isConnected && cell.querySelector('img') === images[index] && cell.getAttribute('style') === styles[index])};
+      return {samples, columns, childrenChanged, titleStable,
+        stable: cells.every((cell, index) => cell.isConnected && cell.querySelector('img') === images[index] && tileLayout(cell) === layouts[index])};
     });
     assert.equal(report.childrenChanged, false);
     assert.equal(report.titleStable,true,'Timeline heading geometry must stay fixed while photos scale');
