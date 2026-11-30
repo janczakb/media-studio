@@ -86,11 +86,12 @@ final class SharedArchiveController
         $allowed = DB::table('fms_share_entries')->where('share_id', $share->id)->pluck('entry_id')->all();
         abort_unless(count($roots) === count($ids) && count($shares->accessible($workspace, $principal, $roots, $allowed)) === count($roots), 404);
         $limit = max(1, min(50000, (int) config('media-studio.downloads.background_max_entries', 50000)));
-        abort_unless(hash_equals($row->fingerprint, $archives->fingerprint($workspace, $principal, $roots, $limit)), 409);
+        $inspection = $archives->inspect($workspace, $principal, $roots, $limit);
+        abort_unless(hash_equals($row->fingerprint, $inspection['fingerprint']), 409);
 
         $record = (object) ['disk' => $row->disk, 'object_key' => $row->object_key, 'size_bytes' => $row->size_bytes, 'mime_type' => 'application/zip', 'name' => 'shared-collection.zip'];
 
-        return $media->stream($request->duplicate(['download' => true]), $record, DeliveryResource::fromRecord($record, $workspace->public_id, $row->id, 'archive', download: true, expiresAt: min(strtotime($row->expires_at), $share->expires_at === null ? PHP_INT_MAX : strtotime($share->expires_at))));
+        return $media->stream($request->duplicate(['download' => true]), $record, DeliveryResource::fromRecord($record, $workspace->public_id, $row->id, 'archive', download: true, expiresAt: min(strtotime($row->expires_at), $share->expires_at === null ? PHP_INT_MAX : strtotime($share->expires_at))), allowRedirect: ! $inspection['expiring']);
     }
 
     private function record(Request $request, string $token, string $id, Shares $shares): array

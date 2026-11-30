@@ -15,6 +15,7 @@ use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Renditions\Renditions;
 use UseFlex\MediaStudio\Sharing\Shares;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 /** Opaque, expiring authority. The edge must exchange it on EVERY request before its cache. */
 final class EdgeGrant
@@ -74,6 +75,7 @@ final class EdgeGrant
             abort_if($entry === null || $shares->accessible($workspace, $principal, [$entry]) === [], 403);
         }
         abort_unless($entry->kind === 'file', 403);
+        AssetRights::assertAvailable([(int) $entry->id]);
         $sources = app(SourcePolicy::class);
         $sources->readable($workspace, $principal, $entry);
         $version = DB::table('fms_asset_versions')->where('entry_id', $entry->id)->where('id', $resource->version)->first();

@@ -23,6 +23,7 @@ final class SharingRoutes
             Route::get('{token}', [SharingController::class, 'show'])->name('show')->where('token', '[a-f0-9]{64}');
             Route::post('{token}/engagement', [SharingController::class, 'engagement'])->name('engagement')->where('token', '[a-f0-9]{64}')->middleware('throttle:60,1');
             Route::post('{token}/entries/{entry}/copy', ShareCopyController::class)->name('copy')->where('token', '[a-f0-9]{64}')->whereUlid('entry')->middleware('throttle:10,1');
+            Route::post('{token}/review', [SharingController::class, 'decideReview'])->name('review')->where('token', '[a-f0-9]{64}')->middleware('throttle:10,1');
             Route::post('{token}/comments', [SharingController::class, 'comment'])->name('comment')->where('token', '[a-f0-9]{64}')->middleware('throttle:10,1');
             Route::post('{token}/entries/{entry}/rename', [SharingController::class, 'rename'])->name('rename')->where('token', '[a-f0-9]{64}')->whereUlid('entry')->middleware('throttle:20,1');
             Route::post('{token}/unlock', [SharingController::class, 'unlock'])->name('unlock')->where('token', '[a-f0-9]{64}');

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.1 — 2026-11-30
+
+### Added
+
+- Request client approval of a specific file version, compare image versions and publish a separate link pinned to the approved version.
+- Assign workspace access through groups and review workspace changes in an exportable audit log.
+- Record license terms, expire access and place assets under a deletion hold. Studio checks access for shared files and prepared archives.
+- Brand client portals, create folders from reusable templates and collect multiple guest uploads.
+- Optionally scan managed uploads before publishing them. CI covers integrations, concurrent uploads on MySQL and S3-compatible storage, and encrypted recovery.
+
+### Fixed
+
+- Photos uses a file icon when a thumbnail is unavailable and keeps the preview accessible.
+- Fixed migration index ordering for fresh MySQL installations.
+
+### Upgrade
+
+Apply the new database migrations before switching traffic or workers to the new code. Refresh the published assets and run `php artisan media-studio:schema:check`. See the [upgrade instructions](https://studio.bjanczak.com/operations#check-the-database-during-an-upgrade).
+
 ## 0.2.0 — 2026-11-29
 
 ### Added

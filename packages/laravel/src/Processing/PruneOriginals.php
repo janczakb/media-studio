@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\Storage;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
+use UseFlex\MediaStudio\Sharing\PinnedShareVersion;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 final class PruneOriginals extends Command
 {
@@ -35,7 +37,11 @@ final class PruneOriginals extends Command
         }
         $tenant = TenantIdentity::fromWorkspace($identity);
         $workspace = $access->resolveForWorker($principal, $identity->public_id, $tenant, write: true, operation: 'files.process');
-        $rows = DB::table('fms_original_retirements')->where('workspace_id', $workspace->id)->whereNull('deleted_at')->where('delete_after', '<=', now())->orderBy('id')->limit($limit)->get();
+        $rows = DB::table('fms_original_retirements')->where('workspace_id', $workspace->id)->whereNull('deleted_at')->where('delete_after', '<=', now())
+            ->whereNotExists(DB::table('fms_asset_rights')->whereColumn('entry_id', 'fms_original_retirements.entry_id')->where('legal_hold', true))
+            ->whereNotExists(PinnedShareVersion::active()->whereColumn('pinned_version_id', 'fms_original_retirements.version_id'))
+            ->whereNotExists(DB::table('fms_usages')->whereColumn('version_id', 'fms_original_retirements.version_id'))
+            ->orderBy('id')->limit($limit)->get();
         $removed = 0;
         foreach ($rows as $row) {
             if (! $this->option('apply')) {
@@ -51,6 +57,9 @@ final class PruneOriginals extends Command
                 // Never remove an object reused by another version/rendition or active archive.
                 if (DB::table('fms_asset_versions')->where('disk', $row->disk)->where('object_key', $row->object_key)->where('id', '!=', $row->version_id)->exists()
                     || DB::table('fms_renditions')->where('disk', $row->disk)->where('object_key', $row->object_key)->exists()
+                    || DB::table('fms_usages')->where('entry_id', $entry->id)->where('version_id', $row->version_id)->exists()
+                    || PinnedShareVersion::holds($row->version_id)
+                    || AssetRights::onHold([(int) $entry->id])
                     || DB::table('fms_archive_jobs')->where('workspace_id', $workspace->id)->whereIn('state', ['queued', 'processing'])->where('expires_at', '>', now())->exists()) {
                     return;
                 }

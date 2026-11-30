@@ -1,6 +1,6 @@
 {
   "hashes": {
-    "studio.js": "ce59554f7ada888320d2870dfc9814cb9db78d9d5619ac52fee0ab698c2b2a6b",
+    "studio.js": "49534c15f8489fd6cea8479a75606043b076e6bea69fa065e561292e73c9756d",
     "workspace-emoji.js": "44148eacfdca0b62645999a83900d462800484c7155ca303c2929b779f043af5"
   },
   "main": {
@@ -7854,10 +7854,14 @@
       "src/components/library/LibraryCreateOverlay.tsx": {},
       "src/primary-color.ts": {},
       "src/components/TableEmptyState.tsx": {},
+      "src/components/layout/TimePreferences.tsx": {},
+      "src/components/management/shared.tsx": {},
+      "src/components/layout/WorkspaceAuditPanel.tsx": {},
       "src/components/management/MemberRoleSelect.tsx": {},
       "src/components/management/InvitationsTable.tsx": {},
       "src/components/layout/WorkspacePeoplePicker.tsx": {},
       "src/components/management/AddPeopleDialog.tsx": {},
+      "src/components/layout/WorkspaceGroupsPanel.tsx": {},
       "../../node_modules/@tanstack/react-table/dist/FlexRender.js": {},
       "../../node_modules/@tanstack/react-table/node_modules/@tanstack/react-store/dist/createStoreContext.js": {},
       "../../node_modules/@tanstack/store/dist/alien.js": {},
@@ -7966,7 +7970,6 @@
       "src/usePopoverDismiss.ts": {},
       "src/components/layout/WorkspaceEmojiPicker.tsx": {},
       "src/components/layout/WorkspaceRenameDialog.tsx": {},
-      "src/components/layout/TimePreferences.tsx": {},
       "../../node_modules/framer-motion/dist/es/context/LayoutGroupContext.mjs": {},
       "../../node_modules/framer-motion/dist/es/utils/use-constant.mjs": {},
       "../../node_modules/framer-motion/dist/es/utils/is-browser.mjs": {},
@@ -8563,7 +8566,6 @@
       "src/assistant/AssistantSurface.tsx": {},
       "src/assistant/AssistantBoundary.tsx": {},
       "src/components/management/BrowserPushSwitch.tsx": {},
-      "src/components/management/shared.tsx": {},
       "src/components/management/NotificationsPage.tsx": {},
       "src/components/management/StudioToasts.tsx": {},
       "src/browser-push.ts": {},
@@ -8611,6 +8613,7 @@
       "../../node_modules/motion/dist/es/index.mjs": {},
       "src/components/library/EntryActions.tsx": {},
       "src/components/library/EntryTagField.tsx": {},
+      "src/components/library/AssetRightsPanel.tsx": {},
       "src/components/library/VirtualCommentFeed.tsx": {},
       "src/components/library/CommentEditor.tsx": {},
       "src/components/library/FileComments.tsx": {},

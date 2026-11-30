@@ -39,6 +39,7 @@ type PreviewProps = {
   onChanged:(entry:Entry)=>void;
   onTrash:(entry:Entry)=>void;
   canWrite:boolean;
+  canManageRights?:boolean;
   actions?:EntryActionHandlers;
   allowShare?:boolean;
   guestUploads?:boolean;
@@ -61,7 +62,7 @@ export function FilePreview({anchor,...props}:PreviewProps) {
   return anchor ? <PreviewSession key={anchor.entry.id} anchor={anchor} {...props}/> : null;
 }
 
-function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavigateEntry,onChanged,onTrash,canWrite,actions,allowShare=false,guestUploads=false,allowDownload=true,allowTrash=true,showTrash=true,toggleFavorite,pendingFavorites,inlineTarget,pickerSelect,pickerSelection,pickerSelectionFull=false}:Omit<PreviewProps,'anchor'>&{anchor:PreviewAnchor}) {
+function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavigateEntry,onChanged,onTrash,canWrite,canManageRights=false,actions,allowShare=false,guestUploads=false,allowDownload=true,allowTrash=true,showTrash=true,toggleFavorite,pendingFavorites,inlineTarget,pickerSelect,pickerSelection,pickerSelectionFull=false}:Omit<PreviewProps,'anchor'>&{anchor:PreviewAnchor}) {
   const {transport} = options;
   const keyboardTarget=inlineTarget??portal;
   const inline=!!inlineTarget;
@@ -518,7 +519,7 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
               {loading&&<div role="status" className="fms-preview-navigation-busy"><Spinner size="sm" aria-label={t.loading}/></div>}
               {error&&<p className="fms-preview-error" role="alert">{error}</p>}
             </div>
-            {information&&<EntryInspector hidden={assistant.open} activeTab={inspectorTab} onTabChange={setInspectorTab} portal={portal} tagPortal={previewOverlays??portal} comments={options.comments!==false} key={entry.id} entry={captionEntry} duration={videoDimensions?.key === mediaKey ? videoDimensions.duration : undefined} workspace={workspace} transport={transport} canWrite={editable} onChanged={changed} t={t}/>}
+            {information&&<EntryInspector canManageRights={canManageRights} hidden={assistant.open} activeTab={inspectorTab} onTabChange={setInspectorTab} portal={portal} tagPortal={previewOverlays??portal} comments={options.comments!==false} key={entry.id} entry={captionEntry} duration={videoDimensions?.key === mediaKey ? videoDimensions.duration : undefined} workspace={workspace} transport={transport} canWrite={editable} onChanged={changed} t={t}/>}
           </div>
 
           </div>
@@ -533,7 +534,7 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
           <Modal.Dialog className="fms-preview-dialog" aria-label={entry.name}>{preview}</Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop></Modal>}
-    {sharing&&previewOverlays&&transport.management&&<ShareDialog workspace={workspace} entries={[entry]} guestUploads={guestUploads} transport={transport.management} portal={previewOverlays} locale={options.locale??'en'} onClose={()=>setSharing(false)}/>}
+    {sharing&&previewOverlays&&transport.management&&<ShareDialog workspace={workspace} entries={[entry]} contentUrl={version=>transport.contentUrl(workspace,entry.id,false,version)} guestUploads={guestUploads} transport={transport.management} portal={previewOverlays} locale={options.locale??'en'} onClose={()=>setSharing(false)}/>}
     <MoveDialog entry={move} workspace={workspace} transport={transport} portal={previewOverlays??portal} t={t} onClose={()=>setMove(null)} onChanged={value=>{changed(value);close();}}/>
   </>;
 }

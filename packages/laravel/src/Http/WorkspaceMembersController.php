@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use UseFlex\MediaStudio\Access\StudioPermissions;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
+use UseFlex\MediaStudio\Activity\GovernanceAudit;
 use UseFlex\MediaStudio\Identity\AttributeMemberProfileResolver;
 use UseFlex\MediaStudio\Identity\MemberProfileResolver;
 use UseFlex\MediaStudio\Identity\Principal;
@@ -129,6 +130,7 @@ final class WorkspaceMembersController
                 return;
             }
             DB::table('fms_memberships')->insert(['workspace_id' => $w->id, 'principal_type' => $principal->type, 'principal_id' => $principal->id, 'principal_key' => $principal->key(), 'role' => $data['role']]);
+            app(GovernanceAudit::class)->record($w, Principal::fromUser($request->user()), 'member.added', $principal->type, $principal->id, ['role' => $data['role']]);
         }, 3);
 
         return response()->json(['added' => true], 201);
@@ -144,7 +146,10 @@ final class WorkspaceMembersController
             abort_if($row === null, 404);
             abort_if($row->role === 'owner' || $row->principal_key === Principal::fromUser($request->user())->key(), 403);
             $this->members->authorizeRole($w, $row->role);
-            DB::table('fms_memberships')->where('id', $row->id)->update(['role' => $data['role']]);
+            if ($row->role !== $data['role']) {
+                DB::table('fms_memberships')->where('id', $row->id)->update(['role' => $data['role']]);
+                app(GovernanceAudit::class)->record($w, Principal::fromUser($request->user()), 'member.role_changed', $row->principal_type, $row->principal_id, ['from' => $row->role, 'to' => $data['role']]);
+            }
         }, 3);
 
         return response()->json(['updated' => true]);
@@ -161,6 +166,7 @@ final class WorkspaceMembersController
             abort_if($row->role === 'owner' || $row->principal_key === $principal->key(), 403);
             $this->members->authorizeRole($resolved, $row->role);
             DB::table('fms_memberships')->where('workspace_id', $resolved->id)->where('id', $member)->delete();
+            app(GovernanceAudit::class)->record($resolved, $principal, 'member.removed', $row->principal_type, $row->principal_id, ['role' => $row->role]);
         }, 3);
 
         return response()->json(['removed' => true]);

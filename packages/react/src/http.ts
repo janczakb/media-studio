@@ -211,6 +211,13 @@ export function createHttpTransport(options: {baseUrl: string; csrfToken?: () =>
       if (!Array.isArray(result.items) || result.items.length > 120 || !result.items.every(e => typeof e.id === 'string' && typeof e.name === 'string' && (e.kind === 'file' || e.kind === 'folder')) || (result.nextCursor !== null && typeof result.nextCursor !== 'string') || (result.previousCursor !== null && typeof result.previousCursor !== 'string')) throw new Error('Unsupported listing response.');
       return result;
     },
+    applyFolderTemplate: (workspace,template,signal) => request(path(workspace,'folder-templates/apply'),signal,JSON.stringify({template}),'POST'),
+    workspaceGroups: (workspace,signal) => request(path(workspace,'access-groups'),signal),
+    workspaceGroup: (workspace,group,signal) => request(path(workspace,'access-groups/'+encodeURIComponent(group)),signal),
+    saveWorkspaceGroup: (workspace,group,input,signal) => request(path(workspace,'access-groups'+(group?'/'+encodeURIComponent(group):'')),signal,JSON.stringify(input),group?'PUT':'POST'),
+    deleteWorkspaceGroup: (workspace,group,revision,signal) => request(path(workspace,'access-groups/'+encodeURIComponent(group)),signal,JSON.stringify({revision}),'DELETE'),
+    assetRights: (workspace,entry,signal) => request(path(workspace,'entries/'+encodeURIComponent(entry)+'/rights'),signal),
+    updateAssetRights: (workspace,entry,input,signal) => request(path(workspace,'entries/'+encodeURIComponent(entry)+'/rights'),signal,JSON.stringify(input),'PUT'),
     createFolder: (workspace, parent, name, signal) => request<Entry>(path(workspace, 'folders'), signal, JSON.stringify({parent, name})),
     upload: async (workspace, parent, file, key, signal) => {
       const body = new FormData();

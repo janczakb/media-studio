@@ -58,7 +58,18 @@ async function open(width=1440,options={}) {
         return respond({...record,url:`${origin}/public/share-test`},201);
       }
       const records = shares.filter(item=>(query.status==='revoked')===Boolean(item.revokedAt) && query.status!=='expired');
-      return respond({...pageOf(records),canManage:true});
+      return respond({...pageOf(records),canManage:true,clientReviews:!!options.reviews,publishReviews:!!options.reviews});
+    }
+    if(options.reviews&&path.endsWith('/shares/invitations')) {
+      const review={...baseShare,id:'client-review',recipientEmail:body.emails[0],recipientPermission:'review',reviewDecision:'approved',reviewVersionId:'v1'};
+      shares.push(review);
+      return respond({items:[review],failed:[]},201);
+    }
+    if(options.reviews&&path.endsWith('/shares/client-review/publish-review')) {
+      shares[0].reviewPublicationId='approved-publication';
+      const record={...baseShare,id:'approved-publication',visibility:'publish',reviewVersionId:'v1'};
+      shares.push(record);
+      return respond({...record,url:`${origin}/public/approved`},201);
     }
     if(path.endsWith('/shares/share-id/link'))return respond({url:`${origin}/public/existing-link`});
     if(path.endsWith('/shares/share-id')&&method==='PATCH') {
@@ -136,6 +147,30 @@ for(const width of [1440,390]) test(`Shares and Notifications hide the sidebar a
     assert.ok((await settings.boundingBox()).y>(await notifications.boundingBox()).y);
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
+});
+
+test('client review requests have a deadline and approved versions use the dedicated publish action',async()=>{
+  const {page,errors,requests}=await open(1440,{reviews:true});
+  try {
+    await page.getByRole('button',{name:/More actions: Campaign.png/}).click();
+    await page.getByRole('menuitem',{name:'Share',exact:true}).click();
+    const hub=page.getByRole('dialog',{name:'Share Campaign.png'});
+    await hub.getByRole('textbox',{name:'Email, comma separated'}).fill('client@example.test');
+    await hub.locator('.fms-share-invite [data-slot=select-trigger]').click();
+    await page.getByRole('option',{name:'Request approval',exact:true}).click();
+    await expect(hub.getByRole('button',{name:'Request approval',exact:true})).toBeDisabled();
+    await hub.locator('input[type=datetime-local]').fill('2026-11-08T16:30');
+    await hub.getByRole('button',{name:'Request approval',exact:true}).click();
+    await expect(hub.getByText('Approved',{exact:true})).toBeVisible();
+    const invite=requests.find(request=>request.path.endsWith('/shares/invitations'));
+    assert.equal(invite.body.permission,'review');
+    assert.deepEqual(invite.body.entryIds,['image']);
+    assert.ok(Date.parse(invite.body.expiresAt)>Date.parse(now));
+    await hub.getByRole('button',{name:'Publish approved version',exact:true}).click();
+    await expect(hub.getByText('The approved version is published.',{exact:true})).toBeVisible();
+    assert.equal(requests.filter(request=>request.path.endsWith('/client-review/publish-review')).length,1);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
 });
 
 test('creates a protected share from a file, copies the one-time URL and revokes it from Shares',async()=>{

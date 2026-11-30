@@ -1,7 +1,10 @@
 import type {ManagementTransport} from './management-contracts';
 import type {TransferTransport} from './uploads';
+export interface ClientPortal {name:string|null;intro:string|null;accent:string|null}
 export interface WorkspaceIdentity {emoji?:string|null;kind?:'personal'|'team';requestKey?:string}
-export interface Workspace { indexedSearch?:boolean; semanticSearch?:boolean; emoji?:string|null;workspaceType?:'personal'|'team'; commentsEnabled?:boolean; isDefault?:boolean; permissions?: Record<string, boolean>; id: string; name: string; role: 'owner' | 'admin' | 'editor' | 'viewer'; updatedAt?: string | null; backgroundArchives?: boolean; guestUploads?: boolean }
+export interface Workspace { portal?:ClientPortal; groupsEnabled?:boolean; folderTemplates?:{id:string;label:string}[]; indexedSearch?:boolean; semanticSearch?:boolean; emoji?:string|null;workspaceType?:'personal'|'team'; commentsEnabled?:boolean; isDefault?:boolean; permissions?: Record<string, boolean>; id: string; name: string; role: 'owner' | 'admin' | 'editor' | 'viewer'; updatedAt?: string | null; backgroundArchives?: boolean; guestUploads?: boolean }
+export interface WorkspaceGroup {id:string;name:string;role:'viewer'|'editor';revision:number;membersCount:number}
+export interface WorkspaceGroupMember {type:string;id:string;name:string}
 export interface WorkspaceMember {id:string; name:string|null; email?:string|null; avatarUrl?:string|null; role:string; canRemove:boolean}
 export interface MemberPage {items:WorkspaceMember[]; nextCursor:string|null; hasMore:boolean}
 export interface Entry {
@@ -58,6 +61,7 @@ export interface EntryMetadata {drawing?: ImageDrawing;alt?: string | null; capt
 export interface EntryTag {id: string; label: string; locale: string}
 export type EntryTagInput = {id: string} | {name: string; locale?: string};
 export interface EntryTagsUpdate {revision: number; updatedAt?: string; tags: EntryTag[]}
+export interface AssetRights {license:string|null;expiresAt:string|null;legalHold:boolean;revision:number}
 export interface EntryDetails extends Entry {
   parentName?: string | null;
   parentId: string | null;
@@ -174,7 +178,7 @@ export interface StudioTransport {
   workspaceOperation?(id:string,signal:AbortSignal):Promise<WorkspaceOperation>;
   retryWorkspaceOperation?(id:string,signal:AbortSignal):Promise<WorkspaceOperation>;
   deleteWorkspace?(workspace:string,confirmName:string,signal:AbortSignal):Promise<{deleted:boolean}>;
-  updateWorkspace?(workspace:string,name:string,signal:AbortSignal,identity?:Pick<WorkspaceIdentity,'emoji'>):Promise<Workspace>;
+  updateWorkspace?(workspace:string,name:string,signal:AbortSignal,identity?:Pick<WorkspaceIdentity,'emoji'>&{portal?:ClientPortal}):Promise<Workspace>;
   makeDefaultWorkspace?(workspace:string,signal:AbortSignal):Promise<Workspace>;
   workspaceCreationCandidates?(workspace:string,search:string,signal:AbortSignal):Promise<{items:(WorkspaceMember & {type:string})[]}>;
   memberCandidates?(workspace:string, search:string, signal:AbortSignal):Promise<{items:(WorkspaceMember & {type:string})[]}>;
@@ -191,6 +195,13 @@ export interface StudioTransport {
   settings?(workspace: string, signal: AbortSignal): Promise<WorkspaceSettings>;
   updateSettings?(workspace: string, value: WorkspaceSettingsUpdate, signal: AbortSignal): Promise<WorkspaceSettings>;
   transfers?: TransferTransport;
+  applyFolderTemplate?(workspace:string,template:string,signal:AbortSignal):Promise<{items:{path:string;id:string}[]}>;
+  workspaceGroups?(workspace:string,signal:AbortSignal):Promise<{items:WorkspaceGroup[]}>;
+  workspaceGroup?(workspace:string,group:string,signal:AbortSignal):Promise<{members:WorkspaceGroupMember[]}>;
+  saveWorkspaceGroup?(workspace:string,group:string|null,input:{name:string;role:WorkspaceGroup['role'];revision?:number;members:{type:string;id:string}[]},signal:AbortSignal):Promise<{id:string}>;
+  deleteWorkspaceGroup?(workspace:string,group:string,revision:number,signal:AbortSignal):Promise<{deleted:boolean}>;
+  assetRights?(workspace:string,entry:string,signal:AbortSignal):Promise<AssetRights>;
+  updateAssetRights?(workspace:string,entry:string,input:AssetRights,signal:AbortSignal):Promise<AssetRights>;
   management?: ManagementTransport;
   supportsBrowseControls?: boolean;
   browseChoices?(workspace: string, kind: 'extensions' | 'tags' | 'tagLocales', options: {search?: string; cursor?: string; locale?: string}, signal: AbortSignal): Promise<{items: BrowseChoice[]; nextCursor: string|null; hasMore: boolean}>;

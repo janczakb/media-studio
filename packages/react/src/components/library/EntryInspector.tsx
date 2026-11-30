@@ -5,10 +5,11 @@ import {XIcon} from '@hugeicons/core-free-icons';
 import {useEffect, useRef, useState} from 'react';
 import type {Entry, EntryDetails, EntryTagInput, StudioTransport} from '../../contracts';
 import {EntryTagField} from './EntryTagField';
+import {AssetRightsPanel} from './AssetRightsPanel';
 import {FileComments} from './FileComments';
 import {Icon,errorText,formatBytes,type Messages} from '../../ui';
 
-export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,duration,comments,portal,tagPortal,activeTab,onTabChange,hidden=false}:{entry:Entry;workspace:string;transport:StudioTransport;canWrite:boolean;onChanged:(entry:Entry)=>void;t:Messages;duration?: number | undefined;comments?:boolean;portal:HTMLDivElement;tagPortal?:HTMLDivElement;hidden?:boolean;activeTab?:string;onTabChange?:(tab:string)=>void}) {
+export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,duration,comments,portal,tagPortal,activeTab,onTabChange,canManageRights=false,hidden=false}:{entry:Entry;workspace:string;transport:StudioTransport;canWrite:boolean;onChanged:(entry:Entry)=>void;t:Messages;duration?: number | undefined;comments?:boolean;portal:HTMLDivElement;tagPortal?:HTMLDivElement;hidden?:boolean;activeTab?:string;onTabChange?:(tab:string)=>void;canManageRights?:boolean}) {
   const formatDate=useDateText();
   const locale = useStudioLocale();
   const [localTab,setLocalTab]=useState('details');
@@ -104,6 +105,9 @@ export function EntryInspector({entry,workspace,transport,canWrite,onChanged,t,d
   return <section hidden={hidden} inert={hidden} className={`fms-inspector${showComments&&tab==='comments'?' is-comments':''}`} aria-label={t.details}>
     <header className="fms-inspector-header">{showComments?<Tabs variant="secondary" selectedKey={tab} onSelectionChange={key=>setTab(String(key))}><Tabs.ListContainer><Tabs.List aria-label={t.details}><Tabs.Tab id="details">{t.details}<Tabs.Indicator/></Tabs.Tab><Tabs.Tab id="comments">{t.comments}<Tabs.Indicator/></Tabs.Tab></Tabs.List></Tabs.ListContainer></Tabs>:<h2>{t.details}</h2>}{showComments&&tab==='comments'&&<div ref={setCommentControls} className="fms-comment-controls"/>}</header>
     <div hidden={tab!=='details'&&showComments}>
+    {canManageRights&&entry.kind==='file'&&!entry.readOnly&&transport.assetRights&&transport.updateAssetRights&&
+      <AssetRightsPanel workspace={workspace} entry={entry.id} transport={transport} onSaved={revision=>onChanged({...entry,revision})}/>}
+
     <dl className="fms-file-facts">
       {details?.parentName && <div><dt>{t.filePath}</dt><dd>{details.parentName}</dd></div>}
       <div><dt>{t.fileSize}</dt><dd>{formatBytes(entry.size)}</dd></div>

@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
+use UseFlex\MediaStudio\Activity\GovernanceAudit;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Mail\StudioMail;
@@ -45,6 +46,7 @@ final class MemberInvitationsController
             $id = $existing?->id ?? (string) Str::ulid();
             $values = ['id' => $id, 'role' => $data['role'], 'email' => $email, 'token_hash' => hash('sha256', $token), 'inviter_type' => $principal->type, 'inviter_id' => $principal->id, 'expires_at' => now()->addDays(max(1, min(30, (int) config('media-studio.members.invitation_days', 7)))), 'accepted_at' => null, 'revoked_at' => null, 'created_at' => now(), 'updated_at' => now()];
             DB::table('fms_invitations')->updateOrInsert(['workspace_id' => $w->id, 'email_key' => hash('sha256', $email)], $values);
+            app(GovernanceAudit::class)->record($w, $principal, 'invitation.issued', 'invitation', $id, ['role' => $data['role']]);
 
             return ['id' => $id, 'workspace' => $w->name];
         }, 3);
@@ -64,7 +66,11 @@ final class MemberInvitationsController
             $row = DB::table('fms_invitations')->where('workspace_id', $w->id)->where('id', $invitation)->first();
             abort_if($row === null, 404);
             $this->members->authorizeRole($w, $row->role);
-            DB::table('fms_invitations')->where('id', $row->id)->whereNull('accepted_at')->update(['revoked_at' => now(), 'updated_at' => now()]);
+            $revoked = DB::table('fms_invitations')->where('id', $row->id)->whereNull('accepted_at')->whereNull('revoked_at')
+                ->update(['revoked_at' => now(), 'updated_at' => now()]);
+            if ($revoked === 1) {
+                app(GovernanceAudit::class)->record($w, Principal::fromUser($request->user()), 'invitation.revoked', 'invitation', $row->id, ['role' => $row->role]);
+            }
         }, 3);
 
         return response()->json(['revoked' => true]);
@@ -91,8 +97,11 @@ final class MemberInvitationsController
             $inviter = new Principal($row->inviter_type, $row->inviter_id);
             $inviterWorkspace = $access->resolveForWorker($inviter, $w->public_id, TenantIdentity::fromWorkspace($w), operation: 'members.invite');
             $this->members->authorizeRole($inviterWorkspace, $row->role);
-            DB::table('fms_memberships')->insertOrIgnore(['workspace_id' => $w->id, 'principal_type' => $principal->type, 'principal_id' => $principal->id, 'principal_key' => $principal->key(), 'role' => $row->role]);
+            $added = DB::table('fms_memberships')->insertOrIgnore(['workspace_id' => $w->id, 'principal_type' => $principal->type, 'principal_id' => $principal->id, 'principal_key' => $principal->key(), 'role' => $row->role]);
             DB::table('fms_invitations')->where('id', $row->id)->update(['accepted_at' => now(), 'updated_at' => now()]);
+            app(GovernanceAudit::class)->record($w, $principal, 'invitation.accepted', 'invitation', $row->id, [
+                'role' => $row->role, 'membershipCreated' => $added === 1,
+            ]);
         }, 3);
 
         return $request->expectsJson()

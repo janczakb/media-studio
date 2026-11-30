@@ -55,6 +55,7 @@ final class EntryOperations
                 } else {
                     abort_if($row->trashed_at !== null, 409, 'Restore this item before editing it.');
                     if ($operation === 'trash') {
+                        abort_if(AssetRights::onHold([(int) $row->id]), 409, 'This file is on legal hold.');
                         abort_if(DB::table('fms_usages')->where('entry_id', $row->id)->exists(), 409, 'This file is still used in the application. Remove its references first.');
                         // Non-empty folder removal belongs to the bounded background operations module.
                         abort_if($row->kind === 'folder' && DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('parent_id', $row->id)->exists(), 409, 'Move the contents before removing this folder.');

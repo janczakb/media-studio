@@ -5,6 +5,7 @@ declare(strict_types=1);
 return [
     'source' => 'Media Studio · Application source · :source',
     'groups' => [
+        'governance' => 'Asset governance',
         'files' => 'Files and library',
         'folders' => 'Folders',
         'people' => 'Workspaces and people',
@@ -50,6 +51,10 @@ return [
         'shares.view' => 'Media Studio · Shared links · View',
         'shares.manage' => 'Media Studio · Shared links · Manage',
         'settings.view' => 'Media Studio · Settings · View',
+        'reviews.request' => 'Media Studio · Request client approval',
+        'reviews.publish' => 'Media Studio · Publish an approved version',
+        'audit.view' => 'Media Studio · Read governance audit',
+        'rights.manage' => 'Media Studio · Manage asset rights and legal holds',
         'settings.manage' => 'Media Studio · Settings · Manage',
         'notifications.view' => 'Media Studio · Notifications · View',
         'notifications.manage' => 'Media Studio · Notifications · Manage',

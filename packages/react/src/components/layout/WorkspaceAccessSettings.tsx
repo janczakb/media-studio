@@ -5,6 +5,7 @@ import {useWorkspaceMessages} from '../../workspace-i18n';
 import {errorText} from '../../ui';
 import {InvitationsTable} from '../management/InvitationsTable';
 import {AddPeopleDialog} from '../management/AddPeopleDialog';
+import {WorkspaceGroupsPanel} from './WorkspaceGroupsPanel';
 import {MembersTable} from '../members/MembersTable';
 
 export function WorkspaceAccessSettings({workspace,transport,portal}:{workspace:Workspace;transport:StudioTransport;portal:HTMLElement}){
@@ -21,6 +22,7 @@ export function WorkspaceAccessSettings({workspace,transport,portal}:{workspace:
  {busy&&<Spinner size="sm"/>}{notice&&<p role="status">{notice}</p>}{error&&<p className="fms-error" role="alert">{error}</p>}
  {transport.members?<MembersTable workspace={workspace} transport={transport} portal={portal} pl={false} revision={revision} busy={busy} onRole={(person,value)=>void run(async signal=>{await transport.updateMember!(workspace.id,person.id,value,signal);})} onRemove={setRemove}/>:<p>{tr('workspaceAccessUnavailable')}</p>}
  {remove&&<div className="fms-workspace-remove-access" role="group" aria-label={tr('removeAccess')}><p>{tr('removePersonAccess',{name:remove.name??remove.email??tr('member')})}</p><Button size="sm" variant="secondary" isDisabled={busy} onPress={()=>setRemove(null)}>{tr('cancel')}</Button><Button size="sm" variant="danger" isDisabled={busy} onPress={()=>void run(async signal=>{await transport.removeMember!(workspace.id,remove.id,signal);if(!signal.aborted)setRemove(null);})}>{tr('removeAccess')}</Button></div>}
+ {workspace.groupsEnabled&&(workspace.role==='owner'||workspace.role==='admin')&&workspace.permissions?.['members.manage']===true&&transport.workspaceGroups&&transport.memberCandidates&&<WorkspaceGroupsPanel workspace={workspace.id} transport={transport} portal={portal}/>}
  {invite&&transport.invitations&&<section className="fms-workspace-invitation-table"><div className="fms-workspace-access-title"><h3>{tr('teamInvitations')}</h3></div><InvitationsTable key={workspace.id+':'+revision} workspace={workspace} transport={transport} busy={busy} onRevoke={id=>void run(async signal=>{await transport.revokeInvitation!(workspace.id,id,signal);})}/></section>}
  </section>;
 }

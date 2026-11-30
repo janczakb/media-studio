@@ -5,6 +5,7 @@ declare(strict_types=1);
 return [
     'source' => 'Media Studio · Źródło aplikacji · :source',
     'groups' => [
+        'governance' => 'Nadzór nad zasobami',
         'files' => 'Pliki i biblioteka',
         'folders' => 'Foldery',
         'people' => 'Przestrzenie i osoby',
@@ -50,6 +51,10 @@ return [
         'shares.view' => 'Media Studio · Linki udostępniania · Przeglądanie',
         'shares.manage' => 'Media Studio · Linki udostępniania · Zarządzanie',
         'settings.view' => 'Media Studio · Ustawienia · Przeglądanie',
+        'reviews.request' => 'Media Studio · Prośba o akceptację klienta',
+        'reviews.publish' => 'Media Studio · Publikacja zatwierdzonej wersji',
+        'audit.view' => 'Media Studio · Odczyt dziennika audytu',
+        'rights.manage' => 'Media Studio · Zarządzanie licencjami i blokadą retencyjną',
         'settings.manage' => 'Media Studio · Ustawienia · Zarządzanie',
         'notifications.view' => 'Media Studio · Powiadomienia · Przeglądanie',
         'notifications.manage' => 'Media Studio · Powiadomienia · Zarządzanie',

@@ -9,7 +9,7 @@ import type {ManagementTransport, ShareCreated, ShareRecord, ShareVisibility, Sh
 import {Icon, errorText} from '../../ui';
 import {ConfirmDialog, useManagementMessages, type ManagementLocale} from './shared';
 
-export type ShareDialogProps={workspace:string;entries?:readonly Pick<Entry,'id'|'name'|'kind'|'readOnly'>[];record?:ShareRecord;guestUploads?:boolean;transport:ManagementTransport;portal:HTMLElement;locale?:ManagementLocale;onClose:()=>void;onCreated?:(value:ShareCreated)=>void;onUpdated?:(value:ShareRecord)=>void;visibility?:ShareVisibility;linkPermission?:SharePermission;actor?:{name:string;owner:boolean}};
+export type ShareDialogProps={workspace:string;entries?:readonly (Pick<Entry,'id'|'name'|'kind'|'readOnly'>&Partial<Pick<Entry,'versionId'|'mediaType'>>)[];contentUrl?:(version:string)=>string;record?:ShareRecord;guestUploads?:boolean;transport:ManagementTransport;portal:HTMLElement;locale?:ManagementLocale;onClose:()=>void;onCreated?:(value:ShareCreated)=>void;onUpdated?:(value:ShareRecord)=>void;visibility?:ShareVisibility;linkPermission?:SharePermission;actor?:{name:string;owner:boolean}};
 export function ShareLinkEditor({workspace,entries=[],record,guestUploads=false,transport,portal,locale='en',onClose,onCreated,onUpdated,visibility='share',linkPermission}:ShareDialogProps) {
   const {messages:localeMessages}=useStudioLocalization();
   const t=useManagementMessages(), titleId=useId(),zone=useStudioTimeZone();

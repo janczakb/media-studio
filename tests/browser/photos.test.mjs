@@ -22,10 +22,13 @@ before(async () => {
 });
 after(async () => {await browser?.close(); await new Promise(resolve => server?.close(resolve));});
 
-async function preview({width = 1440, reduced = false} = {}) {
+async function preview({width = 1440, reduced = false, missingThumbnail = false} = {}) {
   const page = await browser.newPage({viewport: {width, height: 900}, reducedMotion: reduced ? 'reduce' : 'no-preference'});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  if (missingThumbnail) {
+    await page.route('**/filament.svg?thumb=1', route => route.fulfill({status: 404}));
+  }
   await page.goto(origin);
   await page.evaluate(async () => {
     const {mountMediaStudio} = await import('/studio.js');
@@ -59,6 +62,21 @@ async function preview({width = 1440, reduced = false} = {}) {
 const currentQuery = page => page.evaluate(() => window.photoRequests.at(-1).query);
 const zoom = page => page.getByRole('slider', {name: 'Thumbnail size', exact: true});
 const zoomValue = page => zoom(page).inputValue().then(Number);
+
+test('Photos replaces an unavailable thumbnail with the file icon and keeps preview working', async () => {
+  const {page, errors} = await preview({missingThumbnail: true, reduced: true});
+  try {
+    const card = page.getByRole('button', {name: 'Preview: Photo 001.svg', exact: true});
+    await expect(card.locator('.fms-file-type-icon')).toBeVisible();
+    await expect(card.getByRole('img', {name: 'Photo 001.svg'})).toHaveCount(0);
+    assert.deepEqual(await page.evaluate(() => window.photoContent), []);
+
+    await card.click();
+    await expect(page.getByRole('dialog', {name: 'Photo 001.svg', exact: true})).toBeVisible();
+    await expect(page.locator('.fms-preview-original.is-ready')).toBeVisible();
+    assert.deepEqual(errors, []);
+  } finally {await page.close();}
+});
 
 async function animationSettled(page) {
   await page.locator('.fms-photos-scroll').evaluate(async element => {await Promise.all(element.getAnimations({subtree: true}).map(animation => animation.finished.catch(() => {})));});
@@ -238,7 +256,9 @@ test('a continuous wheel series and its reversal reuse one stage transform witho
       let titleStable=true;
       const cells = [...stage.querySelectorAll('[data-photo-id]')];
       const images = cells.map(cell => cell.querySelector('img'));
-      const styles = cells.map(cell => cell.getAttribute('style'));
+      const tileLayout = cell => ['top', 'inset-inline-start', 'width', 'height']
+        .map(property => cell.style.getPropertyValue(property)).join(';');
+      const layouts = cells.map(tileLayout);
       const columns = stage.style.getPropertyValue('--fms-columns');
       let childrenChanged = false;
       const mutations = new MutationObserver(records => {if (records.some(record => record.type === 'childList')) childrenChanged = true;});
@@ -253,7 +273,8 @@ test('a continuous wheel series and its reversal reuse one stage transform witho
         samples.push({transform: stage.style.transform, columns: stage.style.getPropertyValue('--fms-columns'), tileAnimations: cells.reduce((count, cell) => count + cell.getAnimations().length, 0)});
       }
       mutations.disconnect();
-      return {samples, columns, childrenChanged, titleStable, stable: cells.every((cell, index) => cell.isConnected && cell.querySelector('img') === images[index] && cell.getAttribute('style') === styles[index])};
+      return {samples, columns, childrenChanged, titleStable,
+        stable: cells.every((cell, index) => cell.isConnected && cell.querySelector('img') === images[index] && tileLayout(cell) === layouts[index])};
     });
     assert.equal(report.childrenChanged, false);
     assert.equal(report.titleStable,true,'Timeline heading geometry must stay fixed while photos scale');

@@ -5,6 +5,25 @@ description: Configure queues, scheduled maintenance, private storage, and smoke
 
 Choose a [private local disk](/storage-local) or [S3 disk](/storage-s3), then configure [queues and scheduled maintenance](/queues-and-scheduler) for your enabled features.
 
+## Check the database during an upgrade
+
+Add the new Media Studio migration files to your application's migration
+directory. Keep previously published migration filenames, since Laravel can
+assign new timestamps when publishing. On upgrades, add only the migrations
+listed as missing instead of re-publishing the entire directory.
+
+Run the host migrations and then verify Studio's migration history before
+switching traffic to the new code or restarting its workers:
+
+```bash
+php artisan migrate --force
+php artisan media-studio:schema:check
+```
+
+The check exits with status 1 and lists any unapplied core migrations. Keep
+optional feature migrations in the deployment process for the features you use.
+The check reads Laravel's migration history and does not modify the database.
+
 ## Run only the workers you configure
 
 Use Laravel's normal scheduler and queue worker service. Route each optional worker to its configured connection and queue. Keep the timeout and retry settings consistent with the longest supported job in that queue.
@@ -41,3 +60,66 @@ php artisan media-studio:trash:maintain --help
 ```
 
 See [encryption](/encryption) for key handling and existing-object migration. Keep Studio environment values, API tokens and provider credentials out of public logs and browser bundles.
+
+## Scan managed uploads before publication
+
+Studio can keep managed originals in private staging until a scanner returns a
+clean verdict. This gate covers ordinary uploads, guest uploads, replacements
+and completion of resumable local or S3 multipart uploads. While a file is
+being scanned, it has no published Studio entry or version. Studio cannot serve
+it through media routes or schedule its previews, indexing or AI analysis.
+
+Enable the built-in ClamAV adapter in the published Studio config:
+
+```php
+'upload' => [
+    'quarantine' => [
+        'scanner' => \UseFlex\MediaStudio\Uploads\ClamavUploadScanner::class,
+        'endpoint' => env('MEDIA_STUDIO_CLAMAV_ENDPOINT', 'unix:///run/clamav/clamd.ctl'),
+        'timeout_seconds' => 30,
+        'max_bytes' => 100 * 1024 * 1024,
+    ],
+],
+```
+
+Run ClamAV with current definitions on a private socket or a protected network.
+The application sends the staged bytes to the scanner, so keep the daemon in
+the appropriate trust boundary. Align its `StreamMaxLength`, upload limits,
+lease durations and reverse proxy timeouts. Scanning takes place in the
+finalization request and uses a bounded stream. The built-in adapter verifies
+the size and checksum of the bytes it sends to ClamAV. An incomplete verdict
+or scanner outage returns a retryable 503. A detection or a file over the
+configured scan limit returns 422. Upload session and staging retention
+policies clean unpublished bytes; there is no user-visible malware library.
+
+To supply your own scanner, implement
+`UseFlex\MediaStudio\Uploads\UploadScanner` and configure its class. Return
+false for a positive detection and throw if a verdict cannot be obtained. The
+file must match the supplied size and checksum. The gate is for Studio-managed
+uploads. Linked disk or Spatie collections require scanning in their source
+application.
+
+## Rehearse recovery and concurrent uploads
+
+Keep a database snapshot, its corresponding private objects and the original
+encryption keys in separately protected backups. For a restore drill:
+
+1. Record a private asset's workspace ID, version ID and checksum before the
+   snapshot. Use a test workspace and record the time and last successful write.
+2. Restore the database into an isolated environment. Restore the storage
+   namespace and encryption keys from the same recovery point. Preserve object
+   keys and encryption scopes. Keep background jobs paused during verification.
+3. Open the original version through Studio as an authorized user and compare
+   its bytes with the recorded checksum. Repeat as an unauthorized user to
+   check the access boundary. Verify a rendition and a representative range
+   request if the installation serves video.
+4. Measure elapsed recovery time and the last successfully restored write.
+   Restore testing should exercise the database engine, object storage, delivery
+   configuration and key management used in the real deployment.
+
+The package CI runs optional Filament, FLEX Fields, Spatie and S3 SDK integration
+tests in a separate job. It also exercises concurrent same-key uploads against
+MySQL and a local S3-compatible test server. The recovery test independently
+restores a SQLite database, private encrypted storage and the original key.
+Run the equivalent drills against your staging environment for evidence about
+your infrastructure and recovery objectives.

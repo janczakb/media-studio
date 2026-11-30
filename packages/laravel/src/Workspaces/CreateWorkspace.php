@@ -37,7 +37,7 @@ final class CreateWorkspace
                 $quota = hash('sha256', $principal->key().($tenant?->key() ?? 'default'));
                 DB::table('fms_workspace_limits')->insertOrIgnore(['key' => $quota]);
                 DB::table('fms_workspace_limits')->where('key', $quota)->lockForUpdate()->first();
-                $owned = $this->access->query($principal)->where('m.role', 'owner')->limit(max(1, (int) config('media-studio.workspaces.max_owned', 10)))->get(['w.id'])->count();
+                $owned = $this->access->owned($principal)->limit(max(1, (int) config('media-studio.workspaces.max_owned', 10)))->get(['w.id'])->count();
                 abort_if($owned >= max(1, (int) config('media-studio.workspaces.max_owned', 10)), 422, 'The owned workspace limit has been reached.');
                 $publicId = (string) Str::ulid();
                 $id = DB::table('fms_workspaces')->insertGetId([

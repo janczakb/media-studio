@@ -92,6 +92,44 @@ final class MemberManagementTest extends TestCase
         $this->assertDatabaseMissing('fms_memberships', ['id' => $row]);
     }
 
+    public function test_workspace_groups_grant_access_without_overriding_a_direct_role(): void
+    {
+        $workspace = $this->workspace();
+        $other = $this->workspace('Other');
+        $owner = auth()->user();
+        $user = MemberManagementUser::query()->create(['name' => 'Grouped', 'email' => 'grouped@example.test']);
+        $groups = $this->url($workspace, 'access-groups');
+        $this->getJson($groups)->assertNotFound();
+        config()->set('media-studio.workspaces.groups_enabled', true);
+        $member = ['type' => 'user', 'id' => (string) $user->id];
+        $data = ['name' => 'Client editors', 'role' => 'editor', 'members' => [$member]];
+        $id = $this->postJson($groups, $data)->assertCreated()->json('id');
+        $this->getJson($groups)->assertOk()->assertJsonPath('items.0.membersCount', 1);
+        $this->getJson($groups.'/'.$id)->assertOk()->assertJsonPath('members.0.id', $member['id']);
+        $this->putJson($this->url($other, 'access-groups/'.$id), [...$data, 'revision' => 1])->assertNotFound();
+        $this->actingAs($user);
+        $this->getJson(rtrim($this->url($workspace, ''), '/'))->assertOk()->assertJsonPath('role', 'editor');
+        $this->postJson($this->url($workspace, 'folders'), ['name' => 'Editable'])->assertCreated();
+        $this->getJson($this->url($other))->assertNotFound();
+        $this->getJson($groups)->assertForbidden();
+        $this->getJson($this->url($workspace, 'audit'))->assertForbidden();
+
+        $this->actingAs($owner);
+        $this->postJson($this->url($workspace, 'members'), [...$member, 'role' => 'viewer'])->assertCreated();
+        $memberRow = $this->getJson($this->url($workspace, 'members'))->assertOk()->json('items.1.id');
+        $this->actingAs($user);
+        $this->getJson(rtrim($this->url($workspace, ''), '/'))->assertOk()->assertJsonPath('role', 'viewer');
+        $this->postJson($this->url($workspace, 'folders'), ['name' => 'Forbidden'])->assertForbidden();
+
+        $this->actingAs($owner);
+        $this->postJson($this->url($workspace, 'members/'.$memberRow.'/remove'))->assertOk();
+        $this->putJson($groups.'/'.$id, [...$data, 'revision' => 2])->assertConflict();
+        $this->deleteJson($groups.'/'.$id, ['revision' => 1])->assertOk();
+        $this->getJson($this->url($workspace, 'audit').'?operation=group.deleted')->assertOk()
+            ->assertJsonPath('items.0.subject.id', $id);
+        $this->actingAs($user)->getJson(rtrim($this->url($workspace, ''), '/'))->assertNotFound();
+    }
+
     public function test_admin_cannot_promote_peers_or_change_the_owner(): void
     {
         $workspace = $this->workspace();

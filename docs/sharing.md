@@ -84,3 +84,32 @@ For example, create a time-limited link to two entries with the following body.
 ```
 
 Add `password` to protect the link. Set `password` or `expiresAt` to `null` in a `PATCH` request to remove that requirement. If the server returns `409`, reload the link before retrying the edit.
+
+## Brand each client's portal
+
+Open **Workspace settings → General → Client portal** as the workspace owner.
+Set the brand name, welcome text and an optional hexadecimal accent for shared
+pages in that workspace. Branding is scoped to the owning workspace and appears
+only after the visitor has crossed the link's access checks. A regular password
+prompt remains generic. Configure share permissions separately for each client's
+portal. Branding does not grant upload, download or edit access.
+
+## Reuse a folder layout across clients
+
+Configure layouts once in the published Studio config:
+
+```php
+'workspaces' => [
+    'folder_templates' => [
+        'campaign' => [
+            'label' => 'Client campaign',
+            'paths' => ['Briefs', 'Intake/Photos', 'Intake/Video', 'Approved', 'Delivery'],
+        ],
+    ],
+],
+```
+
+A workspace owner can choose the template in **Workspace settings → General**
+and create its folders. Studio reuses matching folders in that workspace.
+An existing file with a conflicting name stops the entire operation. Template
+application appears in the workspace audit.

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Integrations\Spatie\SourceAccess;
 use UseFlex\MediaStudio\Sources\DiskSourceAccess;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 final class SourcePolicy
 {
@@ -46,6 +47,7 @@ final class SourcePolicy
 
     public function original(object $workspace, Principal $principal, object $entry): void
     {
+        AssetRights::assertAvailable([(int) $entry->id]);
         if ($entry->source_kind === 'disk') {
             app(DiskSourceAccess::class)->original($workspace, $principal, $entry);
         }

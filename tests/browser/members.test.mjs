@@ -45,7 +45,11 @@ async function open(width=1440,options={}) {
     const query = Object.fromEntries(url.searchParams);
     requests.push({path,method,body,query,csrf:request.headers()['x-csrf-token']});
     const respond = (json, status=200) => route.fulfill({json,status});
-    const workspace = {id:'one',name:'Campaign workspace',role:'owner',permissions:{'members.view':true,'members.invite':true,'members.manage':true}};
+    const workspace = {id:'one',name:'Campaign workspace',role:'owner',permissions:{'members.view':true,'members.invite':true,'members.manage':true,'workspaces.manage':true,'audit.view':!!options.audit}};
+    if(options.audit&&path==='/workspaces/one/audit')return respond(pageOf([{
+      id:'audit-one',operation:'member.role_changed',actor:{type:'user',id:'owner'},subject:{type:'user',id:'two'},
+      changes:{from:'viewer',to:'editor'},occurredAt:now,
+    }]));
     if(path.endsWith('/member-candidates')) return respond({items:[{id:'two',type:'user',name:'Alice Example',email:'alice@example.test',role:'editor',canRemove:true}]});
     if(path.endsWith('/members')) return respond(method==='POST'?{added:true}:pageOf(options.emptyMembers?[]:[{id:'owner',name:'Owner',email:'owner@example.test',role:'owner',canRemove:false}]));
     if(path.endsWith('/invitations')) return respond(method==='POST'?{sent:true}:{items:options.emptyInvitations?[]:[{id:'invite',email:'guest@example.test',role:'viewer',expires_at:'2030-01-01T00:00:00Z',accepted_at:null,revoked_at:null}],nextCursor:url.searchParams.has('after')?null:'next'});
@@ -148,6 +152,25 @@ test('Member and invitation tables have distinct contextual empty states',async(
   await expect(page.locator('[data-empty-kind=members]')).toHaveText('No members.');
   await page.getByRole('tab',{name:'Invitations',exact:true}).click();
   await expect(page.locator('[data-empty-kind=invitations]')).toHaveText('No invitations.');
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
+
+
+test('workspace audit displays and exports the currently authorized page',async()=>{
+ const {page,errors}=await open(1440,{audit:true});
+ try{
+  await page.getByRole('button',{name:'Account menu',exact:true}).click();
+  await page.getByRole('menuitem',{name:'Workspaces · Settings',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Workspace settings',exact:true});
+  await dialog.getByRole('tab',{name:'Audit log',exact:true}).click();
+  await expect(dialog.getByText('Member role changed')).toBeVisible();
+  const pending=page.waitForEvent('download');
+  await dialog.getByRole('button',{name:'Export this page as JSON',exact:true}).click();
+  const download=await pending;
+  assert.equal(download.suggestedFilename(),'studio-audit-page-1.json');
+  const records=JSON.parse(await readFile(await download.path(),'utf8'));
+  assert.deepEqual(records[0].changes,{from:'viewer',to:'editor'});
   assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });

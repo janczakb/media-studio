@@ -19,6 +19,7 @@ type PreviewProps = {
     onChanged: (entry: Entry) => void;
     onTrash: (entry: Entry) => void;
     canWrite: boolean;
+    canManageRights?: boolean;
     actions?: EntryActionHandlers;
     allowShare?: boolean;
     guestUploads?: boolean;

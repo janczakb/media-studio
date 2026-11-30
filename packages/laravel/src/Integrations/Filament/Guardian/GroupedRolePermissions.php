@@ -83,7 +83,8 @@ final class GroupedRolePermissions
                 'workspaces', 'members' => 'people',
                 'comments' => 'comments',
                 'tags' => 'tags',
-                'shares' => 'shares',
+                'shares', 'reviews' => 'shares',
+                'audit', 'rights' => 'governance',
                 'ai' => 'ai',
                 'settings', 'notifications' => 'settings',
                 default => 'integrations',
@@ -93,7 +94,7 @@ final class GroupedRolePermissions
         }
         $groups['integrations'] = ($groups['integrations'] ?? []) + array_diff_key($options, $assigned);
         $sections = [];
-        foreach (['files', 'folders', 'people', 'comments', 'tags', 'shares', 'ai', 'integrations', 'settings'] as $group) {
+        foreach (['files', 'folders', 'people', 'comments', 'tags', 'shares', 'governance', 'ai', 'integrations', 'settings'] as $group) {
             $groupOptions = $groups[$group] ?? [];
             if ($groupOptions === []) {
                 continue;

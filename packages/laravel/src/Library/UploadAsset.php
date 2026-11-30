@@ -24,6 +24,7 @@ use UseFlex\MediaStudio\Search\ContentAdmission;
 use UseFlex\MediaStudio\Storage\LaravelObjectStore;
 use UseFlex\MediaStudio\Uploads\AcceptedFiles;
 use UseFlex\MediaStudio\Uploads\UploadAttempts;
+use UseFlex\MediaStudio\Uploads\UploadQuarantine;
 
 final class UploadAsset
 {
@@ -119,6 +120,7 @@ final class UploadAsset
         $prefix = trim((string) $workspace->storage_root, '/').'/'.$workspace->public_id.'/originals/';
         abort_unless(Str::isUlid($versionId) && $objectKey === $prefix.$versionId && preg_match('~\A[a-zA-Z0-9][a-zA-Z0-9/_-]*\z~', $objectKey), 422, 'Invalid managed object identity.');
         abort_unless($size > 0 && preg_match('/\A[a-f0-9]{64}\z/', $sha256), 422, 'Invalid verified file.');
+        app(UploadQuarantine::class)->assertClean($workspace->disk, $objectKey, $size, $sha256);
 
         try {
             return DB::transaction(function () use ($workspace, $principal, $parentId, $name, $mime, $size, $sha256, $versionId, $objectKey, $beforePublish, $afterPublish, $owner, $workspaceResolver, $activityActor, $generateRenditions, $replacement): object {

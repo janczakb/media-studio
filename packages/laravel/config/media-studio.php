@@ -147,7 +147,9 @@ return [
     ],
     'routes' => ['enabled' => true, 'prefix' => 'media-studio/api/v1', 'middleware' => ['web', 'auth'], 'base_url_resolver' => null],
     'workspace_creation' => false,
-    'workspaces' => ['enabled' => true, 'max_owned' => 10, 'operations' => ['connection' => null, 'queue' => 'media']],
+    'workspaces' => [
+        'groups_enabled' => false,
+        'folder_templates' => [],'enabled' => true, 'max_owned' => 10, 'operations' => ['connection' => null, 'queue' => 'media']],
     'default_workspace' => ['enabled' => true, 'auto_join' => true, 'name' => 'Media library'],
     'sources' => ['mounts' => [], 'sync' => ['targets' => []]],
     'permissions' => [
@@ -156,7 +158,8 @@ return [
         'actor_resolver' => null,
         'editors' => ['guardian' => true, 'shield' => true],
     ],
-    'sharing' => ['enabled' => true, 'trusted_country_header' => null, 'max_items' => 120, 'max_links' => 1000, 'password_attempts' => 5, 'guest_upload_enabled' => false, 'guest_upload_max_kilobytes' => 25600, 'guest_upload_max_total_bytes' => 1073741824, 'guest_upload_max_files' => 1000],
+    'sharing' => [
+        'client_reviews' => false,'enabled' => true, 'trusted_country_header' => null, 'max_items' => 120, 'max_links' => 1000, 'password_attempts' => 5, 'guest_upload_enabled' => false, 'guest_upload_max_kilobytes' => 25600, 'guest_upload_max_total_bytes' => 1073741824, 'guest_upload_max_files' => 1000],
     'delivery' => ['enabled' => false, 'edge_authorization_limit' => 6000, 'roles' => [], 'profiles' => [], 'disks' => [], 'workspaces' => [], 'presets' => [], 'resolver' => null, 'adapters' => []],
     'downloads' => ['max_archive_entries' => 10000, 'background_enabled' => false, 'background_disk' => 'local', 'background_max_entries' => 50000, 'background_ttl_hours' => 24, 'queue' => null, 'connection' => null],
     'activity' => ['enabled' => true],
@@ -291,6 +294,12 @@ return [
     ],
     'upload' => [
         'receipts' => ['lease_seconds' => 300, 'cleanup_retry_seconds' => 3600],
+        'quarantine' => [
+            'scanner' => null, // Opt in with ClamavUploadScanner::class or another UploadScanner.
+            'endpoint' => env('MEDIA_STUDIO_CLAMAV_ENDPOINT', 'unix:///run/clamav/clamd.ctl'),
+            'timeout_seconds' => 30,
+            'max_bytes' => 104857600,
+        ],
         'max_kilobytes' => 25600,
         'mime_types' => null,
         'sessions' => [
