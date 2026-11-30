@@ -14,6 +14,28 @@ use UseFlex\MediaStudio\Library\FileCategories;
 
 final class StudioWorkspaceSettingsTest extends TestCase
 {
+    public function test_client_folder_templates_are_idempotent_and_do_not_overwrite_existing_files(): void
+    {
+        $workspace = $this->workspace();
+        config()->set('media-studio.workspaces.folder_templates', [
+            'campaign' => ['label' => 'Campaign', 'paths' => ['Intake/Photos', 'Approved']],
+            'conflict' => ['label' => 'Conflict', 'paths' => ['Should roll back', 'Collision']],
+        ]);
+        $url = $this->url($workspace, 'folder-templates/apply');
+        $this->postJson($url, ['template' => 'missing'])->assertNotFound();
+        $folders = $this->postJson($url, ['template' => 'campaign'])->assertOk()->assertJsonCount(2, 'items')->json('items');
+        $this->postJson($url, ['template' => 'campaign'])->assertOk()->assertJsonPath('items', $folders);
+        $this->assertDatabaseCount('fms_entries', 3);
+        $folder = $this->postJson($this->url($workspace, 'folders'), ['name' => 'Existing'])->assertCreated()->json('id');
+        $this->withHeader('Idempotency-Key', 'client-template-existing-file')->postJson($this->url($workspace, 'uploads'), [
+            'file' => UploadedFile::fake()->createWithContent('Collision.txt', 'Client content'),
+        ])->assertCreated();
+        $this->assertDatabaseHas('fms_entries', ['public_id' => $folder, 'kind' => 'folder']);
+        config()->set('media-studio.workspaces.folder_templates.conflict.paths', ['Should roll back', 'Collision.txt']);
+        $this->postJson($url, ['template' => 'conflict'])->assertConflict();
+        $this->assertDatabaseMissing('fms_entries', ['name' => 'Should roll back']);
+    }
+
     public function test_workspace_policy_matches_file_filters_and_verifies_upload_content(): void
     {
         $workspace = $this->workspace();

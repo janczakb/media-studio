@@ -73,11 +73,12 @@ final class ArchiveController
         $roots = DB::table('fms_entries')->where('workspace_id', $w->id)->whereIn('public_id', $ids)->whereNull('trashed_at')->get()->all();
         abort_unless(count($roots) === count($ids) && count($shares->accessible($w, $principal, $roots)) === count($roots), 404);
         $limit = max(1, min(50000, (int) config('media-studio.downloads.background_max_entries', 50000)));
-        abort_unless(hash_equals($row->fingerprint, $archives->fingerprint($w, $principal, $roots, $limit)), 409, 'The collection changed. Prepare a new archive.');
+        $inspection = $archives->inspect($w, $principal, $roots, $limit);
+        abort_unless(hash_equals($row->fingerprint, $inspection['fingerprint']), 409, 'The collection changed. Prepare a new archive.');
 
         $record = (object) ['disk' => $row->disk, 'object_key' => $row->object_key, 'size_bytes' => $row->size_bytes, 'mime_type' => 'application/zip', 'name' => 'media.zip'];
 
-        return $media->stream($request->duplicate(['download' => true]), $record, DeliveryResource::fromRecord($record, $w->public_id, $row->id, 'archive', download: true, expiresAt: strtotime($row->expires_at)));
+        return $media->stream($request->duplicate(['download' => true]), $record, DeliveryResource::fromRecord($record, $w->public_id, $row->id, 'archive', download: true, expiresAt: strtotime($row->expires_at)), allowRedirect: ! $inspection['expiring']);
     }
 
     private function record(Request $request, string $workspace, string $job, WorkspaceAccess $access): array

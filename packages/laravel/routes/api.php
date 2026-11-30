@@ -62,6 +62,7 @@ Route::get('workspaces/{workspace}/library-search', [StudioController::class, 'l
 Route::get('workspaces/{workspace}/filter-options', [StudioController::class, 'filterOptions'])->whereUlid('workspace');
 Route::patch('workspaces/{workspace}/entries/{entry}/tags', [StudioController::class, 'replaceTags'])->whereUlid(['workspace', 'entry']);
 Route::get('workspaces/{workspace}/entries', [StudioController::class, 'browse'])->whereUlid('workspace');
+Route::post('workspaces/{workspace}/folder-templates/apply', [StudioController::class, 'applyFolderTemplate'])->whereUlid('workspace');
 Route::post('workspaces/{workspace}/folders/resolve', [StudioController::class, 'resolveFolders'])->whereUlid('workspace');
 Route::get('workspaces/{workspace}/entries/{entry}/neighbors', [StudioController::class, 'neighbors'])->whereUlid(['workspace', 'entry']);
 Route::post('workspaces/{workspace}/folders', [StudioController::class, 'createFolder'])->whereUlid('workspace');

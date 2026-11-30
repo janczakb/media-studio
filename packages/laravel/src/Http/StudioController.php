@@ -17,12 +17,14 @@ use Symfony\Component\HttpFoundation\Response;
 use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Access\StudioPermissions;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
+use UseFlex\MediaStudio\Activity\GovernanceAudit;
 use UseFlex\MediaStudio\Delivery\Delivery;
 use UseFlex\MediaStudio\Delivery\DeliveryResource;
 use UseFlex\MediaStudio\Identity\AttributeMemberProfileResolver;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Integrations\Spatie\SourceIndexer;
 use UseFlex\MediaStudio\Intelligence\ImageInsights;
+use UseFlex\MediaStudio\Library\AssetRights;
 use UseFlex\MediaStudio\Library\BrowseOptions;
 use UseFlex\MediaStudio\Library\BulkEntries;
 use UseFlex\MediaStudio\Library\CopiedOriginal;
@@ -66,7 +68,7 @@ final class StudioController
         }
 
         $limit = max(1, (int) config('media-studio.workspaces.max_owned', 10));
-        $owned = $this->access->query($principal)->where('m.role', 'owner')->limit($limit)->get(['w.id'])->count();
+        $owned = $this->access->owned($principal)->limit($limit)->get(['w.id'])->count();
 
         return response()->json(['workspaceIdentity' => true, 'appearance' => ['primaryColor' => config('media-studio.appearance.primary_color', '#0866ff')], 'viewer' => app(config('media-studio.member_profiles.resolver', AttributeMemberProfileResolver::class))->resolve($request->user()), 'items' => $rows->map(fn ($w): array => $this->workspaceCard($w)), 'workspacesEnabled' => (bool) config('media-studio.workspaces.enabled', true), 'workspaceLimit' => $limit, 'workspaceCreationAllowed' => config('media-studio.workspaces.enabled', true) && (bool) config('media-studio.workspace_creation') && app(StudioPermissions::class)->allows($request->user(), 'workspaces.create'), 'canCreate' => config('media-studio.workspaces.enabled', true) && $owned < $limit && (bool) config('media-studio.workspace_creation') && app(StudioPermissions::class)->allows($request->user(), 'workspaces.create')]);
     }
@@ -89,18 +91,38 @@ final class StudioController
     public function updateWorkspace(Request $request, string $workspace): JsonResponse
     {
         $request->merge(['name' => is_string($request->input('name')) ? trim($request->input('name')) : $request->input('name')]);
-        $data = $request->validate(['name' => ['required', 'string', 'min:3', 'max:15'], 'emoji' => $this->workspaceEmojiRules()]);
-        $name = trim($data['name']);
-        abort_if($name === '', 422);
-        $w = $this->access->resolve(Principal::fromUser($request->user()), $workspace, write: true);
-        abort_unless($w->role === 'owner', 403);
-        DB::table('fms_workspaces')->where('id', $w->id)->update(['name' => $name, 'updated_at' => now()] + (array_key_exists('emoji', $data) ? ['emoji' => $data['emoji']] : []));
-        $w->name = $name;
-        if (array_key_exists('emoji', $data)) {
-            $w->emoji = $data['emoji'];
-        }
+        $data = $request->validate([
+            'name' => ['required', 'string', 'min:3', 'max:15'], 'emoji' => $this->workspaceEmojiRules(),
+            'portal' => ['sometimes', 'array:name,intro,accent'],
+            'portal.name' => ['present_with:portal', 'nullable', 'string', 'max:100'],
+            'portal.intro' => ['present_with:portal', 'nullable', 'string', 'max:500'],
+            'portal.accent' => ['present_with:portal', 'nullable', 'string', 'regex:/\A#[0-9a-fA-F]{6}\z/'],
+        ]);
+        $principal = Principal::fromUser($request->user());
+        $updated = DB::transaction(function () use ($principal, $workspace, $data): object {
+            $w = $this->access->resolve($principal, $workspace, write: true, lock: true);
+            abort_unless($w->role === 'owner', 403);
+            $changes = ['name' => $data['name'], 'updated_at' => now()];
+            if (array_key_exists('emoji', $data)) {
+                $changes['emoji'] = $data['emoji'];
+            }
+            if (isset($data['portal'])) {
+                $changes += [
+                    'portal_name' => $data['portal']['name'] ?? null,
+                    'portal_intro' => $data['portal']['intro'] ?? null,
+                    'portal_accent' => $data['portal']['accent'] ?? null,
+                ];
+            }
+            DB::table('fms_workspaces')->where('id', $w->id)->update($changes);
+            if (isset($data['portal']) && array_filter(['portal_name', 'portal_intro', 'portal_accent'], fn ($key) => $changes[$key] !== $w->{$key}) !== []) {
+                app(GovernanceAudit::class)->record($w, $principal, 'portal.updated', 'workspace', $w->public_id, []);
+            }
 
-        return response()->json($this->workspaceCard($w));
+
+            return (object) [...(array) $w, ...$changes];
+        }, 3);
+
+        return response()->json($this->workspaceCard($updated));
     }
 
     public function deleteWorkspace(Request $request, string $workspace): JsonResponse
@@ -456,6 +478,29 @@ final class StudioController
         ]);
     }
 
+    public function applyFolderTemplate(Request $request, string $workspace, ResolveFolders $folders): JsonResponse
+    {
+        $data = $request->validate(['template' => ['required', 'string', 'regex:/\A[a-z][a-z0-9_-]{0,63}\z/']]);
+        $templates = (array) config('media-studio.workspaces.folder_templates', []);
+        $template = $templates[$data['template']] ?? null;
+        abort_unless(is_array($template) && is_array($template['paths'] ?? null) && $template['paths'] !== []
+            && count(array_filter($template['paths'], 'is_string')) === count($template['paths']), 404);
+        $principal = Principal::fromUser($request->user());
+
+        $items = DB::transaction(function () use ($request, $workspace, $folders, $principal, $template, $data): array {
+            $w = $this->access->resolve($principal, $workspace, write: true, lock: true);
+            abort_unless(in_array($w->role, ['owner', 'admin'], true), 403);
+            $result = $folders->execute($principal, $workspace, null, array_values($template['paths']));
+            app(GovernanceAudit::class)->record($w, $principal, 'template.applied', 'workspace', $workspace, [
+                'template' => $data['template'], 'paths' => count($result),
+            ]);
+
+            return $result;
+        }, 3);
+
+        return response()->json(['items' => $items])->header('Cache-Control', 'private, no-store');
+    }
+
     public function resolveFolders(Request $request, string $workspace, ResolveFolders $folders): JsonResponse
     {
         $data = $request->validate(['parent' => ['nullable', 'ulid'], 'paths' => ['required', 'array', 'max:100'], 'paths.*' => ['required', 'string', 'max:4096']]);
@@ -654,7 +699,8 @@ final class StudioController
         }
         abort_unless(in_array($mime, Renditions::IMAGE_MIMES, true), 404);
         $resource = new DeliveryResource($disk, $key, $mime, $row->name, $workspace, $row->current_version_id, $role, $row->{$role.'_preset'});
-        if (! $trashed && ($redirect = app(Delivery::class)->redirect($resource)) !== null) {
+        $expiry = AssetRights::authorizeVersion($row->current_version_id, $workspace);
+        if (! $trashed && $expiry === null && ($redirect = app(Delivery::class)->redirect($resource)) !== null) {
             return $redirect;
         }
         $stream = Storage::disk($disk)->readStream($key);
@@ -909,6 +955,17 @@ final class StudioController
             $permissions[$operation] = ! (($w->kind ?? 'team') === 'personal' && in_array($operation, ['members.invite', 'members.manage'], true)) && app(StudioPermissions::class)->allows(request()->user(), $operation, $w);
         }
 
-        return ['emoji' => $w->emoji ?? null, 'workspaceType' => $w->kind ?? 'team', 'commentsEnabled' => (bool) config('media-studio.comments.enabled', true), 'isDefault' => (bool) ($w->is_default ?? false), 'permissions' => $permissions, 'id' => $w->public_id, 'name' => $w->name, 'role' => $w->role, 'updatedAt' => isset($w->updated_at) ? (string) $w->updated_at : null, 'indexedSearch' => config('media-studio.search.enabled') === true, 'semanticSearch' => config('media-studio.search.enabled') === true && config('media-studio.search.semantic.enabled') === true, 'backgroundArchives' => (bool) config('media-studio.downloads.background_enabled', false), 'guestUploads' => (bool) config('media-studio.sharing.guest_upload_enabled', false)];
+        $templates = [];
+        if (in_array($w->role, ['owner', 'admin'], true) && ($permissions['folders.create'] ?? false)) {
+            foreach ((array) config('media-studio.workspaces.folder_templates', []) as $key => $template) {
+                if (is_array($template) && is_string($template['label'] ?? null)) {
+                    $templates[] = ['id' => $key, 'label' => $template['label']];
+                }
+            }
+        }
+
+        return ['folderTemplates' => $templates, 'groupsEnabled' => (bool) config('media-studio.workspaces.groups_enabled', false),
+            'portal' => ['name' => $w->portal_name ?? null, 'intro' => $w->portal_intro ?? null, 'accent' => $w->portal_accent ?? null],
+            'emoji' => $w->emoji ?? null, 'workspaceType' => $w->kind ?? 'team', 'commentsEnabled' => (bool) config('media-studio.comments.enabled', true), 'isDefault' => (bool) ($w->is_default ?? false), 'permissions' => $permissions, 'id' => $w->public_id, 'name' => $w->name, 'role' => $w->role, 'updatedAt' => isset($w->updated_at) ? (string) $w->updated_at : null, 'indexedSearch' => config('media-studio.search.enabled') === true, 'semanticSearch' => config('media-studio.search.enabled') === true && config('media-studio.search.semantic.enabled') === true, 'backgroundArchives' => (bool) config('media-studio.downloads.background_enabled', false), 'guestUploads' => (bool) config('media-studio.sharing.guest_upload_enabled', false)];
     }
 }

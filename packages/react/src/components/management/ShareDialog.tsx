@@ -27,7 +27,7 @@ function ShareSelect<T extends string>({label,value,options,onChange,portal,disa
   </Select>;
 }
 
-function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,locale='en',onClose,actor}:ShareDialogProps) {
+function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,locale='en',onClose,actor,contentUrl}:ShareDialogProps) {
   const t=useManagementMessages();
   const [tab,setTab]=useState<ShareVisibility>('share');
   const [overlay,setOverlay]=useState<HTMLDivElement|null>(null);
@@ -35,7 +35,10 @@ function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,loca
   const [analytics,setAnalytics]=useState<ShareRecord|null>(null);
   const [confirm,setConfirm]=useState<{record:ShareRecord;action:'delete'|'disable'}|null>(null);
   const [emails,setEmails]=useState('');
-  const [permission,setPermission]=useState<SharePermission>('view');
+  const [permission,setPermission]=useState<SharePermission|'review'>('view');
+  const [reviewDeadline,setReviewDeadline]=useState('');
+  const [comparison,setComparison]=useState<string|null>(null);
+  const workingVersion=entries.length===1&&entries[0]?.mediaType==='image'?entries[0].versionId:null;
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [busy,setBusy]=useState(false);
@@ -49,6 +52,12 @@ function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,loca
   const active=links.find(item=>!item.revokedAt&&(!item.expiresAt||Date.parse(item.expiresAt)>Date.now()));
   const recipients=emails.split(',').map(email=>email.trim()).filter(Boolean);
   const permissions=[{id:'view',label:t.canView},{id:'comment',label:t.canComment},{id:'edit',label:t.canEdit}] as const;
+  const inviteOptions=page.data?.clientReviews&&entries.length===1&&entries[0]?.kind==='file'&&!entries[0].readOnly
+    ? [...permissions,{id:'review',label:t.requestReview} as const] : permissions;
+  const reviewDeadlineTime=Date.parse(reviewDeadline);
+  const canInvite=!busy&&recipients.length>0&&recipients.length<=10
+    && (permission!=='review'||(inviteOptions.some(option=>option.id==='review')&&reviewDeadlineTime>Date.now()));
+  const reviewLabels={pending:t.reviewPending,approved:t.reviewApproved,changes_requested:t.reviewChangesRequested};
   const linkOptions=[{id:'disabled',label:t.linkDisabled},...permissions] as const;
   const run=async(action:(signal:AbortSignal)=>Promise<void>)=>{
     if(mutation.current)return;
@@ -130,18 +139,19 @@ function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,loca
           <Tabs.Panel id="share" className="fms-share-panel">
             {transport.inviteShare&&<form className="fms-share-invite" onSubmit={event=>{
               event.preventDefault();
-              if(!recipients.length||recipients.length>10)return;
+              if(!canInvite)return;
               void run(async signal=>{
-                const result=await transport.inviteShare!(workspace,{title:name.slice(0,160),entryIds:entries.map(entry=>entry.id),emails:recipients,permission},signal);
+                const result=await transport.inviteShare!(workspace,{title:name.slice(0,160),entryIds:entries.map(entry=>entry.id),emails:recipients,permission,...(permission==='review'?{expiresAt:new Date(reviewDeadlineTime).toISOString()}:{})},signal);
                 if(!signal.aborted){setEmails('');page.refresh();setNotice(result.failed.length?t.invitePartial+' '+result.failed.join(', '):t.inviteSent);}
               });
             }}>
               <TextField className="fms-share-email" aria-label={t.inviteEmails} value={emails} onChange={setEmails}><Input variant="secondary" placeholder={t.inviteEmails}/></TextField>
-              <ShareSelect label={t.access} value={permission} options={permissions} onChange={setPermission} portal={overlay} disabled={busy}/>
-              <Button type="submit" isDisabled={busy||!recipients.length||recipients.length>10}>{t.invite}</Button>
+              <ShareSelect label={t.access} value={permission} options={inviteOptions} onChange={setPermission} portal={overlay} disabled={busy}/>
+              {permission==='review'&&<TextField value={reviewDeadline} onChange={setReviewDeadline}><Label>{t.reviewDeadline}</Label><Input type="datetime-local" variant="secondary" required/></TextField>}
+              <Button type="submit" isDisabled={!canInvite}>{permission==='review'?t.requestReview:t.invite}</Button>
             </form>}
             <div className="fms-share-anyone"><span className="fms-share-globe"><Icon icon={Globe02Icon} size={18}/></span><span>{t.anyoneWithLink}</span>
-              <ShareSelect label={t.linkAccess} value={active?.recipientPermission??(active?'view':'disabled')} options={linkOptions} portal={overlay}
+              <ShareSelect label={t.linkAccess} value={(active?.recipientPermission==='review'?null:active?.recipientPermission)??(active?'view':'disabled')} options={linkOptions} portal={overlay}
                 disabled={busy||page.pending||(active?active.canEdit===false||!transport.updateShare:!transport.createShare)} onChange={value=>{
                   if(value==='disabled'){if(active)setConfirm({record:active,action:'disable'});return;}
                   if(!active){setEditor({permission:value});return;}
@@ -153,11 +163,24 @@ function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,loca
           {page.error&&<p role="alert">{page.error} <Button onPress={page.refresh}>{t.retry}</Button></p>}
           {actor?.name&&<div className="fms-share-owner"><span className="fms-share-avatar">{actor.name[0]?.toUpperCase()}</span><strong>{actor.name} <small>({t.me})</small></strong>{actor.owner&&<span>{t.shareOwner}</span>}</div>}
           {people.length>0&&<div className="fms-share-list">{people.map(record=><div key={record.id} className="fms-share-list-row"><span className="fms-share-avatar">{record.recipientEmail?.[0]?.toUpperCase()}</span><strong>{record.recipientEmail}</strong>
-            <ShareSelect label={t.access+' '+record.recipientEmail} value={record.recipientPermission??'view'} options={permissions} portal={overlay}
+            {record.reviewDecision?<><small>{reviewLabels[record.reviewDecision]}</small>
+              {record.reviewDecision==='approved'&&!record.reviewPublicationId&&!record.revokedAt&&record.canEdit!==false&&transport.publishReview&&page.data?.publishReviews&&
+                <Button size="sm" variant="secondary" isDisabled={busy} onPress={()=>void run(async signal=>{
+                  const result=await transport.publishReview!(workspace,record.id,signal);
+                  if(!signal.aborted){setOpenUrl(result.url);setNotice(t.reviewPublished);setTab('publish');page.refresh();}
+                })}>{t.publishApprovedVersion}</Button>}
+            </>:<ShareSelect label={t.access+' '+record.recipientEmail} value={(record.recipientPermission==='review'?null:record.recipientPermission)??'view'} options={permissions} portal={overlay}
               disabled={busy||record.canEdit===false||!transport.updateShare||Boolean(record.revokedAt)} onChange={recipientPermission=>{
                 void run(async signal=>{await transport.updateShare?.(workspace,record.id,{revision:record.revision,recipientPermission},signal);if(!signal.aborted)page.refresh();});
-              }}/>
+              }}/>}
+            {workingVersion&&record.reviewVersionId&&workingVersion!==record.reviewVersionId&&contentUrl&&
+              <Button size="sm" variant="tertiary" onPress={()=>setComparison(record.reviewVersionId??null)}>{t.compareVersions}</Button>}
             {record.revokedAt&&<small>{t.revoked}</small>}{record.canEdit!==false&&menu(record)}</div>)}</div>}
+          {comparison&&workingVersion&&contentUrl&&<section className="fms-review-compare" aria-label={t.compareVersions}>
+            <figure><img src={contentUrl(comparison)} alt={t.reviewedVersion}/><figcaption>{t.reviewedVersion}</figcaption></figure>
+            <figure><img src={contentUrl(workingVersion)} alt={t.workingVersion}/><figcaption>{t.workingVersion}</figcaption></figure>
+            <Button size="sm" variant="tertiary" onPress={()=>setComparison(null)}>{t.close}</Button>
+          </section>}
           {linkList}
           </Tabs.Panel>
           <Tabs.Panel id="publish" className="fms-share-panel">

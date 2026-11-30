@@ -105,3 +105,41 @@ The Invitations tab shows pending, accepted, expired and revoked invitations. Au
 ## Large member lists
 
 Member and invitation lists use cursor pagination and TanStack virtualization. Profile payloads are retained for at most eight pages, with 25 records per page. Earlier payloads are fetched again when scrolling back. Only rendered rows have controls in the document. No full-directory count is needed to open the page.
+
+## Give reviewers, publishers and rights managers separate permissions
+
+Run `php artisan media-studio:permissions --guard=web` for the guard in use.
+Assign the new abilities to the roles that need them. Existing workspace and
+tenant checks still apply.
+
+| Ability | What it enables |
+| --- | --- |
+| `studio.reviews.request` | Request approval by verified email when the workspace actor can also manage shares. |
+| `studio.reviews.publish` | Publish a pinned approved version when the workspace actor can also manage shares. |
+| `studio.rights.manage` | Workspace owners and administrators can set terms, expiry and deletion holds. |
+| `studio.audit.view` | Workspace owners and administrators can browse the governance audit. |
+
+Open **Workspace settings → Audit log** to see membership grants, role changes,
+removals, invitations, review decisions, approved publications, rights changes and updates
+to the client portal. Use **Export this page as JSON** to download the visible page. Audit events are recorded with their related changes.
+The authenticated Studio session endpoint
+`GET /media-studio/api/v1/workspaces/{workspace}/audit` supports an optional
+`operation` filter and a signed continuation cursor for collecting events.
+This is a read-only application log. Apply your own archive retention and
+external log protections if your organization requires independently retained
+or tamper-evident evidence.
+
+## Grant workspace access through groups
+
+Enable `workspaces.groups_enabled` in the published config. Apply the
+package migrations and configure the scoped [member directory](#search-your-applications-users).
+An owner or administrator with `studio.members.manage` can then open
+**Workspace settings → People and access → Access groups**. Add existing users
+from the directory and grant the group Editor or Viewer access.
+
+A user's direct workspace role takes precedence. If the user has no direct
+role, an Editor group takes precedence over a Viewer group. Group grants
+apply only in that workspace and tenant. They do not grant global Laravel
+permissions or owner access. Removing a user from a group removes its grant
+immediately, while other group grants and any direct role still apply.
+Role and membership changes have audit entries in Studio.

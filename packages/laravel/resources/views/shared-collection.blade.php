@@ -6,11 +6,15 @@
     <title>{{ $share->title }}</title>
     <style nonce="{{ $nonce }}">
         *{box-sizing:border-box}body{margin:0;background:#fafafa;color:#202124;font:16px/1.5 system-ui,sans-serif}main{max-width:1120px;margin:auto;padding:32px 24px}header{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}h1{font-size:28px;margin:0;overflow-wrap:anywhere}h2{font-size:16px;margin:12px 0;overflow-wrap:anywhere}.muted{color:#667085;font-size:14px}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:20px 0}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:20px;margin:24px 0}article,.panel{background:white;border:1px solid #e4e4e7;border-radius:16px;padding:20px}article img{width:100%;height:180px;object-fit:contain}a{color:#2551ba;text-underline-offset:3px}input,button{font:inherit;max-width:100%;padding:10px 14px}input{border:1px solid #aaa;border-radius:8px}button{border:0;border-radius:10px;background:#202124;color:#fff;cursor:pointer}button:hover{background:#3e3e42}a:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid #2551ba;outline-offset:3px}.status{padding:12px 16px;border-radius:10px;margin:20px 0;background:#eaf6ee;color:#15552d}.error{background:#fff0f0;color:#932326}.lock{max-width:480px;margin:64px auto}.lock label{display:block}.lock input{display:block;width:100%;margin:8px 0 16px}.upload{display:flex;flex-wrap:wrap;align-items:center;gap:12px}.upload label{flex:1;min-width:0}.upload input{display:block;width:100%;margin-top:6px}.pager{display:flex;gap:24px;margin:24px 0}.empty{padding:32px;text-align:center}.file-links{display:flex;flex-wrap:wrap;gap:16px}.folder{display:block;padding:24px 0;font-weight:600}@media(max-width:480px){main{padding:24px 16px}h1{font-size:24px}.lock{margin:32px auto}}
+        .client-brand{display:flex;gap:10px;align-items:center;margin:0 0 12px;font-size:14px;font-weight:600}.client-brand::before{content:'';width:12px;height:12px;border-radius:4px;background:var(--portal-accent,#2551ba);border:1px solid #18203024}.client-intro{max-width:56ch;white-space:pre-line;overflow-wrap:anywhere}
+        @if (!$locked && $portalAccent) :root{--portal-accent:{{ $portalAccent }}} @endif
     </style>
 </head>
 <body>
 <main>
+    @if (!$locked && $portalName)<p class="client-brand">{{ $portalName }}</p>@endif
     <header><h1>{{ $share->title }}</h1><span class="muted">{{ __('media-studio::pages.shared_collection') }}</span></header>
+    @if (!$locked && $portalIntro)<p class="client-intro">{{ $portalIntro }}</p>@endif
     @if (session('media-studio-share-success'))
         <p class="status" role="status">{{ session('media-studio-share-success') }}</p>
     @endif
@@ -32,13 +36,77 @@
     @else
         <nav class="actions" aria-label="{{ __('media-studio::pages.collection_navigation') }}"><a href="{{ $collectionUrl }}">{{ __('media-studio::pages.collection') }}</a></nav>
         @if ($share->allow_upload)
-            <form class="panel upload" method="post" enctype="multipart/form-data" action="{{ route('media-studio.shared.upload', ['token' => $token]) }}">
+            <form class="panel upload" id="client-upload" method="post" enctype="multipart/form-data" action="{{ route('media-studio.shared.upload', ['token' => $token]) }}">
                 @csrf
                 <input type="hidden" name="uploadKey" value="{{ (string) \Illuminate\Support\Str::ulid() }}">
                 @if ($parent)<input type="hidden" name="parent" value="{{ $parent }}">@endif
                 <label>{{ __('media-studio::pages.choose_file') }}<input type="file" name="file" required></label>
                 <button type="submit">{{ __('media-studio::pages.upload_file') }}</button>
             </form>
+            <p id="client-upload-result" role="status" aria-live="polite" hidden></p>
+            <script nonce="{{ $nonce }}">
+            (() => {
+                const form = document.getElementById('client-upload');
+                const input = form.elements.namedItem('file');
+                const submit = form.querySelector('button[type=submit]');
+                const status = document.getElementById('client-upload-result');
+                if (!window.fetch || !window.crypto?.getRandomValues) return;
+                const labels = {{ \Illuminate\Support\Js::from([
+                    'choose' => __('media-studio::pages.choose_at_most_ten_files'),
+                    'progress' => __('media-studio::pages.upload_batch_progress'),
+                    'failed' => __('media-studio::pages.upload_batch_failed'),
+                ]) }};
+                let queue = [];
+                let busy = false;
+                input.multiple = true;
+                input.addEventListener('change', () => {
+                    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+                    queue = Array.from(input.files, (file, index) => ({file, key: nonce + '-' + index, done: false}));
+                    status.hidden = true;
+                });
+                form.addEventListener('submit', async event => {
+                    if (queue.length <= 1 && !busy) return;
+                    event.preventDefault();
+                    if (busy) return;
+                    status.hidden = false;
+                    if (queue.length > 10) {
+                        status.textContent = labels.choose;
+                        return;
+                    }
+                    busy = true;
+                    const template = new FormData(form);
+                    input.disabled = submit.disabled = true;
+                    try {
+                        for (const item of queue) {
+                            if (item.done) continue;
+                            const payload = new FormData();
+                            for (const [name, value] of template) {
+                                if (name !== 'file') payload.set(name, value);
+                            }
+                            payload.set('file', item.file);
+                            payload.set('uploadKey', item.key);
+                            let response;
+                            try {
+                                response = await fetch(form.action, {method: 'POST', body: payload, headers: {Accept: 'application/json'}, redirect: 'error'});
+                            } catch {
+                                status.textContent = labels.failed.replace('{file}', item.file.name);
+                                return;
+                            }
+                            if (response.status !== 201) {
+                                status.textContent = labels.failed.replace('{file}', item.file.name);
+                                return;
+                            }
+                            item.done = true;
+                            status.textContent = labels.progress.replace('{done}', queue.filter(file => file.done).length).replace('{total}', queue.length);
+                        }
+                    } finally {
+                        busy = false;
+                        input.disabled = submit.disabled = false;
+                    }
+                });
+            })();
+            </script>
+
         @endif
         @if ($share->allow_download && $share->allow_archive)
             <div class="actions">
@@ -94,6 +162,20 @@
                 </article>
             @endforeach
         </div>
+        @if ($share->recipient_permission === 'review')
+            <section class="panel">
+                <h2>{{ __('media-studio::pages.review_title') }}</h2>
+                @if ($share->review_decision !== null)
+                    <p>{{ __('media-studio::pages.review_'.$share->review_decision) }}</p>
+                @elseif (config('media-studio.sharing.client_reviews'))
+                    <form method="post" action="{{ route('media-studio.shared.review', ['token' => $token]) }}">
+                        @csrf
+                        <button type="submit" name="decision" value="approved">{{ __('media-studio::pages.review_approve') }}</button>
+                        <button type="submit" name="decision" value="changes_requested">{{ __('media-studio::pages.review_request_changes') }}</button>
+                    </form>
+                @endif
+            </section>
+        @endif
         @if ($share->recipient_permission !== null)
             <section class="panel"><h2>{{ __('media-studio::pages.shared_comments') }}</h2>
                 @foreach ($guestComments as $comment)<p>{{ $comment->body }}</p>@endforeach

@@ -110,7 +110,7 @@ final class MediaStudioServiceProvider extends ServiceProvider
         $this->publishesMigrations([__DIR__.'/../database/migrations' => database_path('migrations')], 'media-studio-migrations');
 
         if ($this->app->runningInConsole() && class_exists(PruneUploads::class)) {
-            $this->commands([MaintainEditedVersions::class]);
+            $this->commands([CheckSchema::class, MaintainEditedVersions::class]);
             $this->callAfterResolving(Schedule::class, static fn (Schedule $schedule) => $schedule
                 ->command('media-studio:edited-versions:maintain')->everyMinute()->withoutOverlapping(10));
             $this->commands([MaintainNavigation::class, MaintainTrash::class]);

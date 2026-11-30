@@ -67,6 +67,7 @@ final class BulkEntries
                     $this->operations->assertNoCycle($workspace->id, $ids, $parentId);
                     $changes += ['parent_id' => $parentId, 'parent_scope' => $parentId ?? 0];
                 } elseif ($operation === 'trash') {
+                    abort_if(AssetRights::onHold($ids), 409, 'An item is on legal hold.');
                     abort_if(DB::table('fms_usages')->whereIn('entry_id', $ids)->exists(), 409, 'An item is still used in the application. Remove its references first.');
                     $folders = $rows->where('kind', 'folder')->pluck('id')->all();
                     abort_if($folders !== [] && (clone $scope)->whereIn('parent_scope', $folders)->exists(), 409, 'Move the contents before removing a folder.');

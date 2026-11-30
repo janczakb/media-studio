@@ -1,4 +1,8 @@
 declare const _default: {
+    clientPortal: string;
+    clientPortalName: string;
+    clientPortalIntro: string;
+    clientPortalAccent: string;
     workspaceMembersTitle: string;
     existingUsersTab: string;
     membersTitle: string;

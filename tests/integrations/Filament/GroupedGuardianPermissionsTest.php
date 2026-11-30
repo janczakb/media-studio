@@ -88,7 +88,11 @@ final class GroupedGuardianPermissionsTest extends TestCase
         $role = Role::findOrCreate('all', 'web');
         $form = Livewire::test(GroupedGuardianForm::class, ['roleId' => $role->id]);
         $form->set('data.select_all', true)->call('save')->assertHasNoErrors();
-        self::assertSame(42, $role->fresh()->permissions()->count());
+        self::assertEqualsCanonicalizing(
+            Permission::query()->where('guard_name', 'web')->pluck('name')->all(),
+            $role->fresh()->permissions->pluck('name')->all(),
+        );
+        $form->assertSee('Asset governance')->assertSee('Publish an approved version');
         $form->set('data.select_all', false)->call('save')->assertHasNoErrors();
         self::assertSame(0, $role->fresh()->permissions()->count());
     }

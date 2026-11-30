@@ -1,7 +1,7 @@
 import {Button,Checkbox} from '@heroui/react';
 import {motion} from 'motion/react';
 import {Video01Icon} from '@hugeicons/core-free-icons';
-import {memo,useRef} from 'react';
+import {memo,useRef,useState} from 'react';
 import type {Entry} from '../../contracts';
 import {Icon,type Messages} from '../../ui';
 import {FileTypeIcon} from '../library/FileTypeIcon';
@@ -18,9 +18,13 @@ export const PhotoCard=memo(function PhotoCard({entry,top,column,cell,aspect,ope
 }){
   const processing = entry.mediaType === 'video' && ['queued', 'processing'].includes(entry.previewState ?? '');
   const image=useRef<HTMLImageElement>(null);
+  const [failedThumbnail,setFailedThumbnail]=useState<string|null>(null);
+  const thumbnailUrl=entry.thumbnailUrl;
   return <motion.div layout={!reducedMotion} layoutDependency={density} transition={{layout:{type:"spring",visualDuration:.34,bounce:.06}}} data-move-entry={canMove?entry.id:undefined} data-photo-id={entry.id} data-select-entry={canSelect?entry.id:undefined} data-select-revision={entry.revision} className={`fms-photo-cell is-${aspect}${selected?' is-selected':''}`} style={{top,insetInlineStart:column*(cell+4),width:cell,height:cell}}>
     <Button variant="ghost" className="fms-photo-card" isDisabled={processing} aria-label={`${t.preview}: ${entry.name}`} onPress={()=>open(entry,image.current)}>
-      {entry.thumbnailUrl?<img ref={image} src={entry.thumbnailUrl} alt={entry.name} loading="lazy" decoding="async"/>:<FileTypeIcon entry={entry} size={32}/>}
+      {thumbnailUrl&&thumbnailUrl!==failedThumbnail
+        ? <img ref={image} src={thumbnailUrl} alt={entry.name} loading="lazy" decoding="async" onError={()=>setFailedThumbnail(thumbnailUrl)}/>
+        : <FileTypeIcon entry={entry} size={32}/>}
       {processing && <span className="fms-photo-processing">{t.processingVideo}</span>}
       {entry.mediaType==='video'&&<span className="fms-photo-video"><Icon icon={Video01Icon} size={16}/></span>}
     </Button>

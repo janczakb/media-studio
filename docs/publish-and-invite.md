@@ -22,3 +22,29 @@ Use the share invitation flow and select the required permission.
 | Edit | Also expose supported edits, such as renaming an editable file when the delegated share permissions allow it. |
 
 Configure the application's [mail delivery](/standalone-accounts#smtp-and-host-mail-integration) before sending invitations. Test with a verified account and a different account. The second account should be denied even if it received the link. To report on anonymous link access, use the regular analytics workflow rather than treating invitation emails as visit records.
+
+## Request approval for a specific version
+
+Enable `sharing.client_reviews` in the published Studio config and run the
+package migrations. Grant `studio.shares.manage` and
+`studio.reviews.request` to the people who should request reviews. Select one
+managed file, open **Share**, choose **Request approval** in the invite controls,
+enter verified recipient addresses and choose a deadline. Studio creates one
+review link per recipient, pinned to the file version selected at that moment.
+
+A signed-in recipient with the matching verified email can comment on the file,
+approve that version or request changes. Studio preserves the first decision
+on each link. After making changes, send a new request for the new version.
+Each link tracks its own decision, even when multiple recipients are invited. In Studio, choose **Compare versions** to see a reviewed image next to the current library version.
+
+A user with `studio.shares.manage` and `studio.reviews.publish` can choose
+**Publish approved version** next to an approved review. Studio creates a public
+link for that version only, with downloads off by default. A new upload or edit
+leaves that link pointing at the approved bytes. Expiry of the review invitation
+closes the guest review. A manager can publish an already approved review after
+that deadline unless the invitation was revoked or the file is unavailable.
+Revoke a published link from **Shared links** when distribution ends.
+
+Review links are for a single asset. Use a browser-previewable format for review,
+such as PNG, JPEG, PDF or MP4. Comments attach to the file. Existing ordinary
+share and publish links continue to follow their own settings.

@@ -1,4 +1,8 @@
 export default {
+  "clientPortal": "Portal klienta",
+  "clientPortalName": "Nazwa marki",
+  "clientPortalIntro": "Wiadomość powitalna",
+  "clientPortalAccent": "Kolor akcentu",
   "workspaceMembersTitle": "Osoby w przestrzeni",
   "existingUsersTab": "Użytkownicy systemu",
   "membersTitle": "Członkowie",

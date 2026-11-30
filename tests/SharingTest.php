@@ -646,6 +646,78 @@ final class SharingTest extends TestCase
         $this->getJson($this->url($workspace, 'shares'))->assertNotFound();
     }
 
+    public function test_only_verified_reviewer_can_decide_and_publish_keeps_the_approved_version(): void
+    {
+        Mail::fake();
+        $workspace = $this->workspace();
+        $owner = auth()->user();
+        $entry = $this->file($workspace, 'campaign.png');
+        $versionUrl = $this->url($workspace, 'entries/'.$entry.'/content');
+        $first = $this->get($versionUrl)->assertOk()->streamedContent();
+        $request = [
+            'title' => 'Client review', 'emails' => ['client@example.test'],
+            'entryIds' => [$entry], 'permission' => 'review', 'expiresAt' => now()->addDay()->toIso8601String(),
+        ];
+        $invitation = $this->url($workspace, 'shares/invitations');
+        $this->postJson($invitation, $request)->assertForbidden();
+        config()->set('media-studio.sharing.client_reviews', true);
+        $review = $this->postJson($invitation, $request)->assertCreated()->assertJsonPath('items.0.reviewDecision', 'pending')->json('items.0');
+        $reviewRoute = $this->url($workspace, 'shares/'.$review['id']);
+        $decisionUrl = $this->getJson($reviewRoute.'/link')->assertOk()->json('url').'/review';
+        $this->postJson($reviewRoute.'/publish-review')->assertConflict();
+        config()->set('media-studio.edited_versions.keep_history', false);
+        $this->withHeader('Idempotency-Key', 'next-review-file-version')->postJson($this->url($workspace, 'entries/'.$entry.'/replace-file'), [
+            'revision' => 1, 'file' => UploadedFile::fake()->image('campaign-v2.png', 73, 68),
+        ])->assertOk();
+        self::assertNotSame($first, $this->get($versionUrl)->assertOk()->streamedContent());
+        $oldVersion = DB::table('fms_asset_versions')->where('id', $review['reviewVersionId'])->first();
+        $oldEntry = DB::table('fms_entries')->where('public_id', $entry)->first();
+        $workspaceRow = DB::table('fms_workspaces')->where('public_id', $workspace)->first();
+        app(\UseFlex\MediaStudio\Processing\EditedVersionRetention::class)->retire($workspaceRow, $oldEntry, $oldVersion);
+        $this->artisan('media-studio:edited-versions:maintain')->assertSuccessful();
+        $this->assertDatabaseHas('fms_asset_versions', ['id' => $review['reviewVersionId']]);
+
+
+        config()->set('media-studio.principals.invitee', ShareEmailFixture::class);
+        $this->actingAs(new ShareEmailFixture(['id' => 'guest', 'email' => 'different@example.test', 'verified' => true]));
+        $this->postJson($decisionUrl, ['decision' => 'approved'])->assertForbidden();
+        $this->actingAs(new ShareEmailFixture(['id' => 'guest', 'email' => 'client@example.test', 'verified' => true]));
+        $shareUrl = str($decisionUrl)->beforeLast('/review')->toString();
+        $this->get($shareUrl)->assertOk()->assertSee('Approve version');
+        $this->get($shareUrl.'/entries/'.$entry.'/preview')->assertOk()->assertStreamedContent($first);
+        $this->post($decisionUrl, ['decision' => 'approved'])->assertRedirect($shareUrl);
+        $this->post($decisionUrl, ['decision' => 'approved'])->assertRedirect($shareUrl);
+        $this->postJson($decisionUrl, ['decision' => 'changes_requested'])->assertConflict();
+
+        $this->actingAs($owner);
+        $published = $this->postJson($reviewRoute.'/publish-review')->assertCreated()
+            ->assertJsonPath('visibility', 'publish')->assertJsonPath('reviewVersionId', $review['reviewVersionId'])->json('url');
+        $this->get($published.'/entries/'.$entry.'/preview')->assertOk()->assertStreamedContent($first);
+        $this->postJson($reviewRoute.'/publish-review')->assertConflict();
+
+        $next = $this->postJson($invitation, $request)->assertCreated()->json('items.0');
+        self::assertNotSame($review['reviewVersionId'], $next['reviewVersionId']);
+        $this->get($published.'/entries/'.$entry.'/preview')->assertOk()->assertStreamedContent($first);
+    }
+
+    public function test_client_portal_branding_is_scoped_and_escapes_customer_text(): void
+    {
+        $workspace = $this->workspace('Client');
+        $other = $this->workspace('Other');
+        $portal = ['name' => 'Brand <north>', 'intro' => 'Review client files', 'accent' => '#25383A'];
+        $this->patchJson($this->url($workspace, ''), ['name' => 'Client', 'portal' => $portal])->assertOk()->assertJsonPath('portal', $portal);
+        $this->patchJson($this->url($workspace, ''), ['name' => 'Client', 'portal' => [...$portal, 'accent' => 'red; }']])->assertUnprocessable();
+
+        $file = $this->file($workspace, 'private.png');
+        $open = $this->share($workspace, [$file]);
+        $protected = $this->share($workspace, [$file], ['password' => 'portal-password']);
+        $separate = $this->share($other, [$this->file($other, 'independent.png')]);
+        $this->get($open['url'])->assertOk()->assertSee('Brand <north>')->assertDontSee('Brand <north>', false)->assertSee('Review client files');
+        $this->get($protected['url'])->assertOk()->assertDontSee('Brand <north>');
+        $this->get($separate['url'])->assertOk()->assertDontSee('Brand <north>');
+        $this->getJson($this->url($workspace, 'audit'))->assertOk()->assertJsonPath('items.0.operation', 'portal.updated');
+    }
+
     public function test_published_files_can_be_copied_only_to_an_authorized_workspace(): void
     {
         $source = $this->workspace();

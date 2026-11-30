@@ -32,7 +32,10 @@ export interface ShareRecord {
     allowCopy?: boolean;
     hasRecoverableUrl?: boolean;
     recipientEmail?: string | null;
-    recipientPermission?: SharePermission | null;
+    recipientPermission?: SharePermission | 'review' | null;
+    reviewDecision?: 'pending' | 'approved' | 'changes_requested' | null;
+    reviewVersionId?: string | null;
+    reviewPublicationId?: string | null;
     id: string;
     title: string;
     kind: 'file' | 'folder' | 'selection';
@@ -91,6 +94,8 @@ export type ShareCreated = ShareRecord & {
 };
 export type SharePage = CursorPage<ShareRecord> & {
     canManage: boolean;
+    clientReviews?: boolean;
+    publishReviews?: boolean;
 };
 export interface TrashRecord {
     activityId?: string;
@@ -141,17 +146,34 @@ export interface StudioTag {
     type?: string;
     count?: number;
 }
+export interface GovernanceAuditEvent {
+    id: string;
+    operation: string;
+    actor: {
+        type: string;
+        id: string;
+    };
+    subject: {
+        type: string;
+        id: string;
+    };
+    changes: Record<string, string | number | boolean | null>;
+    occurredAt: string;
+}
 export interface ManagementTransport {
+    governanceAudit?(workspace: string, cursor: string | null, signal: AbortSignal): Promise<CursorPage<GovernanceAuditEvent>>;
     browserPush?: BrowserPushTransport;
     inviteShare?(workspace: string, input: {
         title: string;
         entryIds: string[];
         emails: string[];
-        permission: SharePermission;
+        permission: SharePermission | 'review';
+        expiresAt?: string;
     }, signal: AbortSignal): Promise<{
         items: ShareRecord[];
         failed: string[];
     }>;
+    publishReview?(workspace: string, id: string, signal: AbortSignal): Promise<ShareCreated>;
     shareLink?(workspace: string, id: string, signal: AbortSignal): Promise<{
         url: string;
     }>;

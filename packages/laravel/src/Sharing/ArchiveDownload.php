@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Identity\Principal;
+use UseFlex\MediaStudio\Library\AssetRights;
 use ZipStream\CompressionMethod;
 use ZipStream\ZipStream;
 
@@ -22,8 +23,20 @@ final class ArchiveDownload
     {
         $limit = max(1, min(50000, (int) config('media-studio.downloads.max_archive_entries', 10000)));
         $count = 0;
-        foreach ($this->walk($workspace, $principal, $roots) as $_) {
+        $pending = [];
+        foreach ($this->walk($workspace, $principal, $roots) as [$row]) {
             abort_if(++$count > $limit, 413, 'This archive exceeds the configured item limit.');
+            if ($row->kind === 'file') {
+                $pending[] = (int) $row->id;
+                if (count($pending) === 120) {
+                    AssetRights::assertAvailable($pending);
+                    $pending = [];
+                }
+            }
+        }
+
+        if ($pending !== []) {
+            AssetRights::assertAvailable($pending);
         }
 
         return response()->streamDownload(function () use ($workspace, $principal, $roots, $authorize, $limit): void {
@@ -70,6 +83,13 @@ final class ArchiveDownload
 
     public function fingerprint(object $workspace, Principal $principal, array $roots, int $limit): string
     {
+        return $this->inspect($workspace, $principal, $roots, $limit)['fingerprint'];
+    }
+
+    /** @return array{fingerprint: string, expiring: bool} */
+    public function inspect(object $workspace, Principal $principal, array $roots, int $limit): array
+    {
+        $expiring = false;
         $hash = hash_init('sha256');
         $count = 0;
         foreach ($this->walk($workspace, $principal, $roots) as [$row, $path]) {
@@ -79,11 +99,12 @@ final class ArchiveDownload
             if ($row->kind === 'file') {
                 $version = DB::table('fms_asset_versions')->where('id', $row->current_version_id)->where('entry_id', $row->id)->first();
                 abort_if($version === null, 404);
+                $expiring = $expiring || AssetRights::expiry((int) $row->id) !== null;
                 $this->sources->original($workspace, $principal, (object) [...(array) $version, 'id' => $row->id, 'current_version_id' => $version->id, 'source_kind' => $row->source_kind]);
             }
         }
 
-        return hash_final($hash);
+        return ['fingerprint' => hash_final($hash), 'expiring' => $expiring];
     }
 
     private function walk(object $workspace, Principal $principal, array $roots): Generator

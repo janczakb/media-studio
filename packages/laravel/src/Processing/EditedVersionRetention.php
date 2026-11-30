@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
+use UseFlex\MediaStudio\Sharing\PinnedShareVersion;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 final class EditedVersionRetention
 {
@@ -33,6 +35,11 @@ final class EditedVersionRetention
             // Still finish storage cleanup for versions detached before history was re-enabled.
             ->when(config('media-studio.edited_versions.keep_history', true) !== false, fn ($query) => $query
                 ->where(fn ($query) => $query->where('manual', true)->orWhereNotNull('objects')))
+            ->where(fn ($due) => $due->whereNotNull('objects')->orWhere(function ($attached): void {
+                $attached->whereNotExists(DB::table('fms_asset_rights')->whereColumn('entry_id', self::TABLE.'.entry_id')->where('legal_hold', true))
+                    ->whereNotExists(PinnedShareVersion::active()->whereColumn('pinned_version_id', self::TABLE.'.version_id'))
+                    ->whereNotExists(DB::table('fms_usages')->whereColumn('version_id', self::TABLE.'.version_id'));
+            }))
             ->orderBy('due_at')->orderBy('version_id')->limit($limit)->get();
 
         foreach ($rows as $row) {
@@ -116,6 +123,8 @@ final class EditedVersionRetention
                 || $entry->source_kind !== 'managed' || $entry->trashed_at !== null || $entry->current_version_id === $version->id
                 || $entry->thumbnail_version_id === $version->id || $entry->preview_version_id === $version->id
                 || DB::table('fms_usages')->where('entry_id', $entry->id)->where('version_id', $version->id)->exists()
+                || PinnedShareVersion::holds($version->id)
+                || AssetRights::onHold([(int) $entry->id])
                 || DB::table('fms_comments')->where('entry_id', $entry->id)->where('anchor_version_id', $version->id)->exists()
                 || DB::table('fms_archive_jobs')->where('workspace_id', $workspace->id)->whereIn('state', ['queued', 'processing'])
                     ->where('expires_at', '>', now())->exists()

@@ -16,6 +16,7 @@ use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Activity\ScopedCursor;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 /** A share delegates a bounded tree of live entries, never a persistent storage URL. */
 final class Shares
@@ -64,6 +65,10 @@ final class Shares
             'expiresAt' => $share->expires_at === null ? null : Carbon::parse($share->expires_at, 'UTC')->toIso8601String(), 'revokedAt' => $this->date($share->revoked_at),
             'createdAt' => $this->date($share->created_at), 'revision' => (int) $share->revision,
             'recipientEmail' => $this->canEdit($workspace, $principal, $share) ? $share->recipient_email : null,
+            'reviewVersionId' => $share->pinned_version_id,
+            'reviewDecision' => $share->recipient_permission === 'review' ? ($share->review_decision ?? 'pending') : null,
+            'reviewDecidedAt' => $this->date($share->review_decided_at),
+            'reviewPublicationId' => $share->review_publication_id,
             'recipientPermission' => $share->recipient_permission, 'visibility' => $share->visibility, 'collectAnalytics' => (bool) $share->collect_analytics,
             'allowCopy' => (bool) $share->allow_copy, 'allowIndexing' => (bool) $share->allow_indexing, 'hasRecoverableUrl' => $share->encrypted_token !== null,
             'entryCount' => (int) $share->entry_count, 'ownedByMe' => hash_equals($share->creator_key, $principal->key()),
@@ -78,8 +83,18 @@ final class Shares
         $rows = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $data['entryIds'])->whereNull('trashed_at')->get();
         abort_unless($rows->count() === count($data['entryIds']), 404);
         abort_unless(count($this->accessible($workspace, $principal, $rows->all())) === $rows->count(), 404);
+        AssetRights::assertAvailable($rows->pluck('id')->all());
         if ($data['allowUpload'] ?? false) {
             abort_unless(config('media-studio.sharing.guest_upload_enabled', false) && $rows->count() === 1 && $rows->first()->kind === 'folder' && $rows->first()->source_kind === 'managed', 422, 'Guest uploads require one managed folder.');
+        }
+        $pinned = $data['pinnedVersionId'] ?? null;
+        if ($pinned !== null || ($data['recipientPermission'] ?? null) === 'review') {
+            $entry = $rows->first();
+            abort_unless($rows->count() === 1 && $entry->kind === 'file' && $entry->source_kind === 'managed', 422, 'Reviews require one managed file.');
+            $pinned ??= $entry->current_version_id;
+            abort_unless($pinned !== null && DB::table('fms_asset_versions')->where('id', $pinned)->where('entry_id', $entry->id)->exists(), 409, 'The review version is unavailable.');
+            abort_if(DB::table('fms_original_retirements')->where('version_id', $pinned)->whereNotNull('deleted_at')->exists(), 409, 'The review version is unavailable.');
+            abort_if(! isset($data['recipientEmail']) && ($data['recipientPermission'] ?? null) === 'review', 422, 'A verified email is required for reviews.');
         }
         $token = bin2hex(random_bytes(32));
         $id = (string) Str::ulid();
@@ -88,6 +103,7 @@ final class Shares
             'creator_type' => $principal->type, 'creator_id' => $principal->id, 'creator_key' => $principal->key(),
             'title' => $data['title'], 'kind' => $rows->count() === 1 ? $rows->first()->kind : 'selection',
             'token_hash' => hash('sha256', $token), 'encrypted_token' => Crypt::encryptString($token),
+            'pinned_version_id' => $pinned,
             'recipient_email' => $data['recipientEmail'] ?? null, 'recipient_permission' => ($data['visibility'] ?? 'share') === 'share' ? ($data['recipientPermission'] ?? null) : null,
             'visibility' => $data['visibility'] ?? 'share', 'collect_analytics' => $data['collectAnalytics'] ?? false,
             'allow_copy' => ($data['visibility'] ?? 'share') === 'publish' && ($data['allowDownload'] ?? false) && ($data['allowCopy'] ?? false),
@@ -211,7 +227,7 @@ final class Shares
             ? $this->accessible($workspace, $principal, $page->items())
             : $this->sources->visible($workspace, $principal, $page->items());
 
-        return ['items' => $items, 'nextCursor' => $scope->encode($page->nextCursor()), 'previousCursor' => $scope->encode($page->previousCursor()), 'hasMore' => $page->hasMorePages()];
+        return ['items' => AssetRights::visibleInShare($items), 'nextCursor' => $scope->encode($page->nextCursor()), 'previousCursor' => $scope->encode($page->previousCursor()), 'hasMore' => $page->hasMorePages()];
     }
 
     public static function hashPassword(string $password): string

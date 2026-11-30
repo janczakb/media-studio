@@ -16,6 +16,7 @@ use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Activity\ActivityLog;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 /** Tombstones and immutable object receipts bridge SQL and non-transactional disks. */
 final class TrashRetention
@@ -27,6 +28,7 @@ final class TrashRetention
         return DB::table('fms_entries')->where('workspace_id', $workspace->id)
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('fms_entries as child')->whereColumn('child.parent_id', 'fms_entries.id'))
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('fms_usages as usage')->whereColumn('usage.entry_id', 'fms_entries.id'))
+            ->whereNotExists(DB::table('fms_asset_rights')->whereColumn('entry_id', 'fms_entries.id')->where('legal_hold', true))
             ->where('source_kind', 'managed')->whereNull('purging_at')->where('trashed_at', '<=', $this->cutoff())
             ->when($afterDate !== null, fn (Builder $query) => $query->where(fn (Builder $after) => $after
                 ->where('trashed_at', '>', $afterDate)
@@ -198,6 +200,7 @@ final class TrashRetention
 
     private function assertUnreferenced(object $entry): void
     {
+        abort_if(AssetRights::onHold([(int) $entry->id]), 409, 'This file is on legal hold.');
         abort_if(DB::table('fms_usages')->where('entry_id', $entry->id)->exists(), 409, 'This item is still referenced.');
         abort_if(DB::table('fms_entries')->where('parent_id', $entry->id)->exists(), 409, 'Remove or restore child items first.');
         abort_if(DB::table('fms_renditions')->where('entry_id', $entry->id)->where('state', 'processing')->where('lease_expires_at', '>', now())->exists(), 409, 'Wait for active processing before pruning.');

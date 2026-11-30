@@ -16,3 +16,5 @@ Route::get('workspaces/{workspace}/shares/{share}/analytics', [SharingController
 Route::delete('workspaces/{workspace}/shares/{share}', [SharingController::class, 'destroy'])->whereUlid(['workspace', 'share']);
 
 Route::post('workspaces/{workspace}/shares/invitations', [SharingController::class, 'invite'])->whereUlid('workspace');
+
+Route::post('workspaces/{workspace}/shares/{share}/publish-review', [SharingController::class, 'publishReview'])->whereUlid(['workspace', 'share']);

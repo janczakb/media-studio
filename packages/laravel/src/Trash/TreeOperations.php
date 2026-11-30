@@ -17,6 +17,7 @@ use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Library\Entries;
 use UseFlex\MediaStudio\Navigation\NavigationChanges;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 /** Durable preflight; the final SQL transition is atomic and never touches storage. */
 final class TreeOperations
@@ -232,6 +233,7 @@ final class TreeOperations
         abort_if(DB::table('fms_tree_operation_nodes as n')->join('fms_entries as e', 'e.id', '=', 'n.entry_id')->where('n.operation_id', $id)->whereColumn('n.revision', '!=', 'e.revision')->exists(), 409, 'An item changed during preparation.');
         if ($operation->operation === 'trash') {
             abort_if((clone $scope)->whereNotNull('trashed_at')->exists(), 409, 'An item was already trashed.');
+            abort_if(AssetRights::onHold($members), 409, 'A folder contains an item on legal hold.');
             abort_if(DB::table('fms_usages')->whereIn('entry_id', $members)->exists(), 409, 'A folder contains an application-referenced item.');
         } else {
             abort_if((clone $scope)->whereNull('trashed_at')->exists(), 409, 'A trash item changed.');

@@ -76,3 +76,25 @@ php artisan schedule:list
 ```
 
 Test the change with a disposable managed image. Save an edit, reload the host form, and verify the selected entry still opens and its thumbnail refreshes. Check any application references pinned to the earlier version before adopting the policy broadly.
+
+## License expiry and deletion holds
+
+Workspace owners and administrators with `studio.rights.manage` can open **File
+information → Asset rights**. Set a license or usage note, access expiry, and
+whether to protect the file from deletion. These settings apply to the asset
+and its managed versions. A license note records the terms. The optional
+expiry enforces the deadline.
+
+After expiry, Studio stops serving the file through its content and rendition
+routes, including authenticated embeds and existing share URLs. It rejects
+new links for the expired file. Streaming and prepared archives recheck access when requested. Prepared archives containing assets with a deadline stay behind Studio delivery. Studio keeps the file and its rights settings
+available for administrators to renew. Files with an expiry use Studio delivery
+authorization for new requests. Material already downloaded or handed out by
+an external public endpoint cannot be recalled. Before imposing a new expiry
+on previously distributed material, account for existing third-party CDN grants
+until they expire.
+
+A deletion hold blocks trash, permanent cleanup, previous-version retirement,
+and removal or transfer of the containing workspace. Use the asset rights
+controls to lift the hold when permitted. Changes are logged in the workspace
+audit. Existing storage outside Studio remains subject to its own controls.

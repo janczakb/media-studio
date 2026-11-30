@@ -10,12 +10,15 @@ use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\Response;
 use UseFlex\MediaStudio\Delivery\Delivery;
 use UseFlex\MediaStudio\Delivery\DeliveryResource;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 final class MediaResponse
 {
-    public function stream(Request $request, object $record, ?DeliveryResource $resource = null): Response
+    public function stream(Request $request, object $record, ?DeliveryResource $resource = null, bool $allowRedirect = true): Response
     {
-        if ($resource !== null && ($redirect = app(Delivery::class)->redirect($resource)) !== null) {
+        // Expiring assets stay behind Studio authorization on each request.
+        $expires = $resource !== null && $resource->role !== 'archive' ? AssetRights::authorizeVersion($resource->version, $resource->workspace) : null;
+        if ($allowRedirect && $resource !== null && $expires === null && ($redirect = app(Delivery::class)->redirect($resource)) !== null) {
             return $redirect;
         }
         $size = $record->size_bytes === null ? Storage::disk($record->disk)->size($record->object_key) : (int) $record->size_bytes;

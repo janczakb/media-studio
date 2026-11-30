@@ -19,6 +19,7 @@ use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Navigation\NavigationChanges;
 use UseFlex\MediaStudio\Uploads\UploadAttempts;
 use UseFlex\MediaStudio\Uploads\UploadSessions;
+use UseFlex\MediaStudio\Library\AssetRights;
 
 final class WorkspaceRetirement
 {
@@ -39,6 +40,7 @@ final class WorkspaceRetirement
             }
             abort_if(DB::table('fms_workspace_defaults')->where('workspace_id', $w->id)->exists(), 409, 'Select another default workspace first.');
             abort_unless(in_array($mode, ['move', 'delete'], true), 422);
+            abort_if(AssetRights::workspaceHasHolds((int) $w->id), 409, 'A file in this workspace is on legal hold.');
             if ($mode === 'move') {
                 $t = $this->access->resolve($principal, (string) $target, true, true);
                 abort_unless($t->role === 'owner' && $t->id !== $w->id && ! $t->retirement_id, 422, 'Choose another owned active workspace.');

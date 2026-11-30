@@ -29,7 +29,7 @@ final class StudioReader
         if (is_array($allowed)) {
             $query->whereIn('w.public_id', $allowed);
         }
-        $page = $query->orderBy('w.id')->cursorPaginate(25, ['w.*', 'm.role'], 'cursor', $cursor->decode($arguments['cursor'] ?? null));
+        $page = $query->orderBy('w.id')->cursorPaginate(25, ['*'], 'cursor', $cursor->decode($arguments['cursor'] ?? null));
 
         return ['items' => $page->filter(fn (object $row): bool => app(StudioPermissions::class)->allows($actor, 'view', $row))->map(fn (object $row): array => ['id' => $row->public_id, 'name' => $row->name])->values()->all(),
             'nextCursor' => $cursor->encode($page->nextCursor()), 'hasMore' => $page->hasMorePages()];

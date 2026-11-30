@@ -20,14 +20,18 @@ use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Access\StudioPermissions;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
+use UseFlex\MediaStudio\Activity\GovernanceAudit;
 use UseFlex\MediaStudio\Activity\ScopedCursor;
 use UseFlex\MediaStudio\Delivery\Delivery;
 use UseFlex\MediaStudio\Delivery\DeliveryResource;
 use UseFlex\MediaStudio\Identity\Principal;
+use UseFlex\MediaStudio\Identity\TenantIdentity;
+use UseFlex\MediaStudio\Library\AssetRights;
 use UseFlex\MediaStudio\Library\EntryOperations;
 use UseFlex\MediaStudio\Mail\StudioMail;
 use UseFlex\MediaStudio\Renditions\Renditions;
 use UseFlex\MediaStudio\Sharing\ArchiveDownload;
+use UseFlex\MediaStudio\Sharing\PinnedShareVersion;
 use UseFlex\MediaStudio\Sharing\ShareEngagement;
 use UseFlex\MediaStudio\Sharing\Shares;
 
@@ -90,6 +94,10 @@ final class SharingController
             }, $page->items()),
             'nextCursor' => $scope->encode($page->nextCursor()), 'previousCursor' => $scope->encode($page->previousCursor()),
             'hasMore' => $page->hasMorePages(), 'canManage' => in_array($w->role, ['owner', 'admin', 'editor'], true),
+            'clientReviews' => config('media-studio.sharing.client_reviews', false)
+                && app(StudioPermissions::class)->allows($request->user(), 'reviews.request', $w),
+            'publishReviews' => config('media-studio.sharing.client_reviews', false)
+                && app(StudioPermissions::class)->allows($request->user(), 'reviews.publish', $w),
         ]);
     }
 
@@ -117,6 +125,9 @@ final class SharingController
             [$w, $principal] = $this->shares->workspace($request, $workspace, write: true, lock: true);
             $row = $this->shares->record($w, $share);
             $this->shares->editable($w, $principal, $row, (int) $data['revision']);
+            if ($row->pinned_version_id !== null) {
+                abort_if(isset($data['recipientPermission']) || ($data['allowArchive'] ?? false) || ($data['allowCopy'] ?? false) || ($data['allowUpload'] ?? false), 422);
+            }
             $values = ['revision' => $row->revision + 1, 'updated_at' => now()];
             foreach (['title' => 'title', 'allowDownload' => 'allow_download', 'allowArchive' => 'allow_archive', 'allowUpload' => 'allow_upload', 'collectAnalytics' => 'collect_analytics', 'allowIndexing' => 'allow_indexing', 'allowCopy' => 'allow_copy'] as $key => $column) {
                 if (array_key_exists($key, $data)) {
@@ -188,16 +199,25 @@ final class SharingController
         $data = $request->validate([
             'emails' => ['required', 'array', 'list', 'min:1', 'max:10'],
             'emails.*' => ['required', 'string', 'email:rfc', 'max:254'],
-            'permission' => ['required', 'in:view,comment,edit'],
+            'permission' => ['required', 'in:view,comment,edit,review'],
+            'expiresAt' => ['sometimes', 'nullable', 'date', 'after:now'],
             'title' => ['required', 'string', 'max:160'],
             'entryIds' => ['required', 'array', 'list', 'min:1', 'max:'.max(1, min(120, (int) config('media-studio.sharing.max_items', 120)))],
             'entryIds.*' => ['required', 'ulid', 'distinct'],
         ]);
+        if ($data['permission'] === 'review') {
+            abort_unless(config('media-studio.sharing.client_reviews', false), 403);
+            abort_unless(isset($data['expiresAt']), 422, 'A review deadline is required.');
+        }
         [$w, $principal] = $this->shares->workspace($request, $workspace, write: true);
         abort_if(RateLimiter::increment('fms-share-invite:'.$w->id.':'.$principal->key(), 60) > 5, 429);
         $emails = array_values(array_unique(array_map(fn (string $email): string => mb_strtolower(trim($email)), $data['emails'])));
         $links = DB::transaction(function () use ($request, $workspace, $data, $emails): array {
             [$w, $principal] = $this->shares->workspace($request, $workspace, write: true, lock: true);
+
+            if ($data['permission'] === 'review') {
+                app(StudioPermissions::class)->authorize($request->user(), 'reviews.request', $w);
+            }
 
             return array_map(fn (string $email): array => $this->shares->create($w, $principal, [
                 ...$data, 'recipientEmail' => $email, 'recipientPermission' => $data['permission'],
@@ -219,10 +239,68 @@ final class SharingController
         return $this->json(['items' => array_map(fn (array $link) => Arr::except($link, 'url'), $links), 'failed' => $failed], 201);
     }
 
+    public function decideReview(Request $request, string $token): RedirectResponse
+    {
+        abort_unless(config('media-studio.sharing.client_reviews', false), 404);
+        $data = $request->validate(['decision' => ['required', 'in:approved,changes_requested']]);
+        DB::transaction(function () use ($request, $token, $data): void {
+            [$share, $workspace, $principal] = $this->shares->context($request, $token);
+            abort_unless($request->user() && $share->recipient_email !== null && $share->recipient_permission === 'review', 403);
+            app(WorkspaceAccess::class)->resolveForWorker($principal, $workspace->public_id, TenantIdentity::fromWorkspace($workspace), write: true, lock: true, operation: 'shares.manage');
+            [$current] = $this->shares->context($request, $token);
+            abort_unless((int) $current->revision === (int) $share->revision, 409);
+            $entry = DB::table('fms_share_entries as se')->join('fms_entries as e', 'e.id', '=', 'se.entry_id')
+                ->where('se.share_id', $share->id)->where('e.workspace_id', $workspace->id)
+                ->whereNull('e.trashed_at')->whereNull('e.purging_at')->first(['e.id']);
+            abort_unless($entry !== null && PinnedShareVersion::find($current, $entry) !== null, 409);
+            AssetRights::assertAvailable([(int) $entry->id]);
+            if ($current->review_decision === $data['decision']) {
+                return;
+            }
+            abort_unless($current->review_decision === null, 409, 'The review is already complete.');
+            DB::table('fms_shares')->where('id', $current->id)->update([
+                'review_decision' => $data['decision'], 'review_decided_at' => now()->utc(), 'updated_at' => now(),
+            ]);
+            app(GovernanceAudit::class)->record($workspace, new Principal('review-recipient', $share->public_id), 'review.decided', 'share', $share->public_id, [
+                'versionId' => $current->pinned_version_id, 'decision' => $data['decision'],
+            ]);
+        }, 3);
+
+        return redirect($this->shares->url($token));
+    }
+
+    public function publishReview(Request $request, string $workspace, string $share): JsonResponse
+    {
+        abort_unless(config('media-studio.sharing.client_reviews', false), 404);
+        $link = DB::transaction(function () use ($request, $workspace, $share): array {
+            [$w, $principal] = $this->shares->workspace($request, $workspace, write: true, lock: true);
+            app(StudioPermissions::class)->authorize($request->user(), 'reviews.publish', $w);
+            $review = $this->shares->record($w, $share);
+            abort_unless($this->shares->canEdit($w, $principal, $review), 403);
+            abort_unless($review->recipient_permission === 'review' && $review->revoked_at === null && $review->review_decision === 'approved', 409, 'An approved review is required.');
+            abort_unless($review->review_publication_id === null, 409, 'This review has already been published.');
+            $entry = DB::table('fms_share_entries as se')->join('fms_entries as e', 'e.id', '=', 'se.entry_id')
+                ->where('se.share_id', $review->id)->where('e.workspace_id', $w->id)->first(['e.public_id', 'e.id']);
+            abort_unless($entry !== null && PinnedShareVersion::find($review, $entry) !== null, 409);
+            $link = $this->shares->create($w, $principal, [
+                'title' => $review->title, 'entryIds' => [$entry->public_id],
+                'visibility' => 'publish', 'pinnedVersionId' => $review->pinned_version_id,
+            ]);
+            DB::table('fms_shares')->where('id', $review->id)->update(['review_publication_id' => $link['id']]);
+            app(GovernanceAudit::class)->record($w, $principal, 'review.published', 'share', $review->public_id, [
+                'versionId' => $review->pinned_version_id, 'publicationId' => $link['id'],
+            ]);
+
+            return $link;
+        }, 3);
+
+        return $this->json($link, 201);
+    }
+
     public function comment(Request $request, string $token): RedirectResponse
     {
         [$share] = $this->shares->context($request, $token);
-        abort_unless($request->user() && in_array($share->recipient_permission, ['comment', 'edit'], true), 403);
+        abort_unless($request->user() && in_array($share->recipient_permission, ['comment', 'edit', 'review'], true), 403);
         $data = $request->validate(['body' => ['required', 'string', 'max:2000']]);
         DB::transaction(function () use ($share, $data): void {
             $current = DB::table('fms_shares')->where('id', $share->id)->lockForUpdate()->first();
@@ -378,6 +456,17 @@ final class SharingController
         $row = $this->shares->entry($share, $workspace, $principal, $entry);
         abort_unless($row->kind === 'file' && $row->current_version_id !== null, 404);
         abort_if($operation === 'download' && ! $share->allow_download, 403);
+        if ($share->pinned_version_id !== null) {
+            $version = PinnedShareVersion::find($share, $row);
+            abort_unless($version !== null && ($operation === 'download' || ($operation === 'preview' && $this->inline($version->mime_type))), 404);
+            $record = (object) [...(array) $version, 'id' => $row->id, 'current_version_id' => $version->id, 'source_kind' => $row->source_kind, 'name' => $row->name];
+            $this->sources->original($workspace, $principal, $record);
+
+            return app(MediaResponse::class)->stream($request->duplicate(['download' => $operation === 'download']), $record, DeliveryResource::fromRecord(
+                $record, $workspace->public_id, $version->id, str_starts_with($version->mime_type, 'video/') && $operation !== 'download' ? 'video' : 'original',
+                download: $operation === 'download', expiresAt: $share->expires_at === null ? null : strtotime($share->expires_at),
+            ), allowRedirect: false);
+        }
         if ($operation !== 'download') {
             $role = $operation;
             if ($row->{$role.'_state'} === 'ready' && $row->{$role.'_version_id'} === $row->current_version_id) {
@@ -432,12 +521,14 @@ final class SharingController
 
         return response()->view('media-studio::shared-collection', [
             'share' => $share, 'page' => $page, 'locked' => $locked, 'nonce' => $nonce,
+            'portalName' => $workspace->portal_name, 'portalIntro' => $workspace->portal_intro,
+            'portalAccent' => preg_match('/\A#[0-9a-fA-F]{6}\z/', $workspace->portal_accent ?? '') ? $workspace->portal_accent : null,
             'collectionUrl' => $this->shares->url($token), 'token' => $token,
             'parent' => $request->query('parent'), 'engagementTicket' => $ticket,
             'guestComments' => $share->recipient_permission === null ? [] : DB::table('fms_share_guest_comments')->where('share_id', $share->id)->orderByDesc('id')->limit(30)->get(),
             'mayCopy' => ! $locked && $request->user() && $share->allow_download && $share->allow_copy && $share->visibility === 'publish',
             'mayRename' => $request->user() && $share->recipient_permission === 'edit',
-            'mayComment' => $request->user() && in_array($share->recipient_permission, ['comment', 'edit'], true),
+            'mayComment' => $request->user() && in_array($share->recipient_permission, ['comment', 'edit', 'review'], true),
             'copyWorkspaces' => $this->copyWorkspaces($request, $share, $locked),
         ])->withHeaders([
             'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff', 'X-Robots-Tag' => ! $locked && $share->visibility === 'publish' && $share->allow_indexing ? 'index, follow' : 'noindex, nofollow',
@@ -467,6 +558,17 @@ final class SharingController
         $ready = $row->kind === 'file' && $row->current_version_id !== null;
         $thumbnail = $ready && $row->thumbnail_state === 'ready' && $row->thumbnail_version_id === $row->current_version_id;
         $preview = $ready && (($row->preview_state === 'ready' && $row->preview_version_id === $row->current_version_id) || $this->inline($row->mime_type));
+
+        if ($share->pinned_version_id !== null) {
+            $version = PinnedShareVersion::find($share, $row);
+            $ready = $version !== null;
+            $thumbnail = false;
+            $preview = $ready && $this->inline($version->mime_type);
+            if ($ready) {
+                $row->mime_type = $version->mime_type;
+                $row->size_bytes = $version->size_bytes;
+            }
+        }
 
         return ['id' => $row->public_id, 'name' => $row->name, 'kind' => $row->kind, 'revision' => (int) $row->revision, 'editable' => $row->source_kind === 'managed', 'mimeType' => $row->mime_type,
             'sizeBytes' => $row->size_bytes === null ? null : (int) $row->size_bytes,

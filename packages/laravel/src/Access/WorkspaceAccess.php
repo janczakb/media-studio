@@ -18,6 +18,12 @@ final class WorkspaceAccess
         return $this->queryForTenant($principal, $this->tenant($principal));
     }
 
+    public function owned(Principal $principal): Builder
+    {
+        return $this->query($principal)->whereExists(DB::table('fms_memberships as owner')
+            ->whereColumn('owner.workspace_id', 'w.id')->where('owner.principal_key', $principal->key())->where('owner.role', 'owner'));
+    }
+
     public function tenant(Principal $principal): ?TenantIdentity
     {
         $client = request()->attributes->get(TrustedClientContext::ATTRIBUTE);
@@ -76,15 +82,26 @@ final class WorkspaceAccess
 
     private function queryForTenant(Principal $principal, ?TenantIdentity $tenant): Builder
     {
-        return DB::table('fms_workspaces as w')
-            ->join('fms_memberships as m', 'm.workspace_id', '=', 'w.id')
+        $query = DB::table('fms_workspaces as w')
             ->when($tenant === null, fn (Builder $query) => $query->whereNull('w.tenant_key'),
                 fn (Builder $query) => $query->where('w.tenant_key', $tenant->key()))
-            ->when(! config('media-studio.workspaces.enabled', true), fn (Builder $q) => $q->whereIn('w.id', DB::table('fms_workspace_defaults')->select('workspace_id')->where('scope_key', app(DefaultWorkspace::class)->scope($tenant))))
-            ->where('m.principal_key', $principal->key())
-            ->whereIn('m.role', ['owner', 'admin', 'editor', 'viewer'])
-            ->select('w.*', 'm.role')
-            ->selectRaw('EXISTS (SELECT 1 FROM fms_workspace_defaults d WHERE d.workspace_id = w.id) AS is_default');
+            ->when(! config('media-studio.workspaces.enabled', true), fn (Builder $q) => $q->whereIn('w.id', DB::table('fms_workspace_defaults')->select('workspace_id')->where('scope_key', app(DefaultWorkspace::class)->scope($tenant))));
+        if (config('media-studio.workspaces.groups_enabled', false)) {
+            $direct = DB::table('fms_memberships as m')->whereColumn('m.workspace_id', 'w.id')
+                ->where('m.principal_key', $principal->key())->whereIn('m.role', ['owner', 'admin', 'editor', 'viewer']);
+            $group = DB::table('fms_workspace_group_members as gm')->join('fms_workspace_groups as g', 'g.id', '=', 'gm.group_id')
+                ->whereColumn('g.workspace_id', 'w.id')->where('gm.principal_key', $principal->key())->whereIn('g.role', ['editor', 'viewer']);
+            $query->where(fn (Builder $access) => $access->whereExists($direct)->orWhereExists($group))
+                ->select('w.*')->selectRaw(
+                    'COALESCE(('.(clone $direct)->select('m.role')->toSql().'), ('.(clone $group)->select('g.role')->orderBy('g.role')->limit(1)->toSql().')) AS role',
+                    [...$direct->getBindings(), ...$group->getBindings()],
+                );
+        } else {
+            $query->join('fms_memberships as m', 'm.workspace_id', '=', 'w.id')
+                ->where('m.principal_key', $principal->key())->whereIn('m.role', ['owner', 'admin', 'editor', 'viewer'])->select('w.*', 'm.role');
+        }
+
+        return $query->selectRaw('EXISTS (SELECT 1 FROM fms_workspace_defaults d WHERE d.workspace_id = w.id) AS is_default');
     }
 
     private function resolveQuery(Builder $query, string $workspaceId, bool $write, bool $lock): object

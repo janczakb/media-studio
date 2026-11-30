@@ -3,7 +3,8 @@ import type { ManagementTransport, ShareCreated, ShareRecord, ShareVisibility, S
 import { type ManagementLocale } from './shared';
 export type ShareDialogProps = {
     workspace: string;
-    entries?: readonly Pick<Entry, 'id' | 'name' | 'kind' | 'readOnly'>[];
+    entries?: readonly (Pick<Entry, 'id' | 'name' | 'kind' | 'readOnly'> & Partial<Pick<Entry, 'versionId' | 'mediaType'>>)[];
+    contentUrl?: (version: string) => string;
     record?: ShareRecord;
     guestUploads?: boolean;
     transport: ManagementTransport;

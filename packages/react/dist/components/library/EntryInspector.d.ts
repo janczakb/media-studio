@@ -1,6 +1,6 @@
 import type { Entry, StudioTransport } from '../../contracts';
 import { type Messages } from '../../ui';
-export declare function EntryInspector({ entry, workspace, transport, canWrite, onChanged, t, duration, comments, portal, tagPortal, activeTab, onTabChange, hidden }: {
+export declare function EntryInspector({ entry, workspace, transport, canWrite, onChanged, t, duration, comments, portal, tagPortal, activeTab, onTabChange, canManageRights, hidden }: {
     entry: Entry;
     workspace: string;
     transport: StudioTransport;
@@ -14,4 +14,5 @@ export declare function EntryInspector({ entry, workspace, transport, canWrite, 
     hidden?: boolean;
     activeTab?: string;
     onTabChange?: (tab: string) => void;
+    canManageRights?: boolean;
 }): import("react/jsx-runtime").JSX.Element;

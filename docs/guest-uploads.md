@@ -21,7 +21,7 @@ Guest uploads are optional and disabled by default. Enable them globally, then t
 
 Guests can upload into that folder or its shared subfolders without an account. The file must meet the workspace's allowed extensions and MIME checks, and the smaller of the guest and normal upload size limits applies. Total bytes and file count are capped per link; these lifetime counters do not decrease when files are deleted. Passwords, expiry, revocation, creator permissions and tenant access are checked again before the file is published. Uploads are recorded as guest activity associated with the link.
 
-The link creator receives an in-app notification when a guest uploads a file. The current guest form uploads one file per request; it does not yet support resumable chunks or folder uploads. Rate limiting should use a shared cache such as Redis when running multiple application instances.
+The link creator receives an in-app notification when a guest uploads a file. Guests can choose up to ten files at once. Studio sends them one at a time. If a submission stops, submit again on the same page to retry the remaining files. Without JavaScript the form accepts one file at a time. Byte-level resume and folder uploads are unavailable on guest links. Rate limiting should use a shared cache such as Redis when running multiple application instances.
 
 ## Verify a submission
 
