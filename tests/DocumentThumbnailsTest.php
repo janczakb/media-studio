@@ -8,6 +8,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\ExecutableFinder;
 use UseFlex\MediaStudio\DocumentThumbnails\DocumentThumbnails;
 use UseFlex\MediaStudio\DocumentThumbnails\OfficeThumbnailGenerator;
@@ -19,9 +20,9 @@ use UseFlex\MediaStudio\Processing\GenerateThumbnail;
 
 final class DocumentThumbnailsTest extends TestCase
 {
-    private function uploadDocument(string $workspace): array
+    private function uploadDocument(string $workspace, string $filename = 'document.pdf'): array
     {
-        return $this->withHeader('Idempotency-Key', 'document-test-'.bin2hex(random_bytes(12)))->postJson($this->url($workspace, 'uploads'), ['file' => UploadedFile::fake()->createWithContent('document.pdf', file_get_contents(__DIR__.'/fixtures/documents/portrait.pdf'))])->assertCreated()->json();
+        return $this->withHeader('Idempotency-Key', 'document-test-'.bin2hex(random_bytes(12)))->postJson($this->url($workspace, 'uploads'), ['file' => UploadedFile::fake()->createWithContent($filename, file_get_contents(__DIR__.'/fixtures/documents/portrait.pdf'))])->assertCreated()->json();
     }
 
     public function test_disabled_does_not_admit_document_work(): void
@@ -63,10 +64,102 @@ final class DocumentThumbnailsTest extends TestCase
         self::assertSame('queued', DB::table('fms_renditions')->value('state'));
     }
 
+    public function test_explicit_inline_pdf_runs_without_a_worker_and_avoids_dispatching_a_job(): void
+    {
+        config()->set([
+            'media-studio.processing.document_thumbnails.enabled' => true,
+            'media-studio.processing.document_thumbnails.execution' => 'inline',
+            'media-studio.processing.document_thumbnails.formats.application/pdf.allow_inline' => true,
+            'media-studio.processing.document_thumbnails.formats.application/pdf.generator' => FixtureDocumentGenerator::class,
+        ]);
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $file = $this->uploadDocument($workspace);
+
+        $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertJsonPath('thumbnailState', 'ready');
+        Bus::assertNotDispatched(GenerateThumbnail::class);
+    }
+
+    public function test_queue_worker_leaves_a_command_recipe_for_the_same_version_to_artisan(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $file = $this->withHeader('Idempotency-Key', 'mixed-rendition-routes')->postJson($this->url($workspace, 'uploads'), [
+            'file' => UploadedFile::fake()->image('photo.png', 100, 50),
+        ])->assertCreated()->json();
+
+        config()->set([
+            'media-studio.processing.document_thumbnails.enabled' => true,
+            'media-studio.processing.document_thumbnails.formats.image/png' => [
+                'enabled' => true, 'execution' => 'command', 'generator' => FixtureDocumentGenerator::class,
+            ],
+            'media-studio.processing.thumbnails.preset' => 'standalone-document',
+        ]);
+        $processor = app(\UseFlex\MediaStudio\Processing\ThumbnailProcessor::class);
+        $library = DB::table('fms_workspaces')->where('public_id', $workspace)->sole();
+        $entry = DB::table('fms_entries')->where('public_id', $file['id'])->sole();
+        $processor->schedule($library, $entry, \UseFlex\MediaStudio\Identity\Principal::fromUser(auth()->user()));
+        Bus::assertDispatchedTimes(GenerateThumbnail::class, 1);
+
+        Bus::dispatched(GenerateThumbnail::class)->sole()->handle($processor);
+        $this->assertDatabaseHas('fms_renditions', ['preset' => 'preview-v1', 'state' => 'ready']);
+        $this->assertDatabaseHas('fms_renditions', ['preset' => 'standalone-document', 'state' => 'queued', 'attempts' => 0]);
+
+        $this->artisan('media-studio:renditions:reconcile', ['--run' => true])->assertSuccessful();
+        $this->assertDatabaseHas('fms_renditions', ['preset' => 'standalone-document', 'state' => 'ready']);
+    }
+
+    public function test_a_failed_document_recipe_does_not_break_another_recipe_for_the_same_pdf(): void
+    {
+        config()->set('media-studio.processing.document_thumbnails.enabled', true);
+        config()->set('media-studio.processing.document_thumbnails.formats.application/pdf.generator', FailingDocumentRendererFixture::class);
+        $workspace = $this->workspace();
+        $file = $this->uploadDocument($workspace);
+
+        config()->set('media-studio.processing.thumbnails.preset', 'alternate-page');
+        config()->set('media-studio.processing.document_thumbnails.formats.application/pdf.generator', FixtureDocumentGenerator::class);
+        $library = DB::table('fms_workspaces')->where('public_id', $workspace)->sole();
+        $entry = DB::table('fms_entries')->where('public_id', $file['id'])->sole();
+        app(\UseFlex\MediaStudio\Processing\ThumbnailProcessor::class)->schedule(
+            $library, $entry, \UseFlex\MediaStudio\Identity\Principal::fromUser(auth()->user()),
+        );
+
+        $this->artisan('media-studio:renditions:reconcile', ['--run' => true])->assertFailed();
+        $this->assertDatabaseHas('fms_renditions', ['preset' => 'thumbnail-v1', 'state' => 'failed', 'failure_code' => 'document_render_failed']);
+        $this->assertDatabaseHas('fms_renditions', ['preset' => 'alternate-page', 'state' => 'ready']);
+    }
+
+    public function test_reconciliation_separates_command_documents_from_queue_work_and_continues_after_failure(): void
+    {
+        config()->set('media-studio.processing.document_thumbnails.enabled', true);
+        config()->set('media-studio.processing.document_thumbnails.formats.application/pdf.generator', FixtureDocumentGenerator::class);
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $corrupt = $this->uploadDocument($workspace);
+        $healthy = $this->uploadDocument($workspace, 'healthy.pdf');
+        $image = $this->withHeader('Idempotency-Key', 'document-reconcile-image')->postJson(
+            $this->url($workspace, 'uploads'), ['file' => UploadedFile::fake()->image('photo.png')],
+        )->assertCreated()->json();
+
+        DB::table('fms_renditions')->where('version_id', $image['versionId'])->update(['last_dispatched_at' => null]);
+        $this->artisan('media-studio:renditions:reconcile', ['--limit' => 1])->assertSuccessful();
+        Bus::assertDispatchedTimes(GenerateThumbnail::class, 2);
+
+        $version = DB::table('fms_asset_versions')->where('id', $corrupt['versionId'])->first();
+        Storage::disk($version->disk)->put($version->object_key, 'changed bytes');
+        DB::table('fms_renditions')->where('version_id', $healthy['versionId'])->update([
+            'dispatch_attempts' => 12, 'last_dispatched_at' => now(),
+        ]);
+        $this->artisan('media-studio:renditions:reconcile', ['--documents' => true, '--limit' => 2])->assertFailed();
+
+        $this->assertDatabaseHas('fms_renditions', ['version_id' => $corrupt['versionId'], 'state' => 'failed', 'failure_code' => 'source_changed']);
+        $this->getJson($this->url($workspace, 'entries/'.$healthy['id']))->assertOk()->assertJsonPath('thumbnailState', 'ready');
+    }
+
     public function test_real_pdf_generates_a_bounded_first_page_raster(): void
     {
-        $binary = '/opt/homebrew/bin/pdftoppm';
-        if (! is_executable($binary)) {
+        $binary = (new ExecutableFinder)->find('pdftoppm');
+        if ($binary === null) {
             $this->markTestSkipped('Poppler is not installed.');
         }
         config()->set('media-studio.processing.document_thumbnails.pdf_binary', $binary);
@@ -79,14 +172,45 @@ final class DocumentThumbnailsTest extends TestCase
         }
     }
 
+    public function test_pdf_thumbnail_follows_the_visible_crop_box(): void
+    {
+        $binary = (new ExecutableFinder)->find('pdftoppm');
+        if ($binary === null) {
+            $this->markTestSkipped('Poppler is not installed.');
+        }
+        config()->set('media-studio.processing.document_thumbnails.pdf_binary', $binary);
+        $source = file_get_contents(__DIR__.'/fixtures/documents/portrait.pdf')."\n";
+        $pageOffset = strlen($source);
+        $source .= "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /CropBox [0 400 300 550] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n";
+        $xref = strlen($source);
+        $previousXref = strpos($source, "xref\n");
+        $source .= "xref\n3 1\n".sprintf("%010d 00000 n \n", $pageOffset)
+            ."trailer\n<< /Size 6 /Root 1 0 R /Prev ".$previousXref." >>\nstartxref\n".$xref."\n%%EOF\n";
+        $file = tmpfile();
+        fwrite($file, $source);
+        try {
+            $thumbnail = app(PdfThumbnailGenerator::class)->rasterize(stream_get_meta_data($file)['uri'], [
+                'width' => 480, 'timeout' => 10, 'max_raster_bytes' => 8388608,
+            ]);
+            try {
+                self::assertSame([480, 240], array_slice(getimagesizefromstring(stream_get_contents($thumbnail)), 0, 2));
+            } finally {
+                fclose($thumbnail);
+            }
+        } finally {
+            fclose($file);
+        }
+    }
+
     public function test_vips_backend_encodes_pdf_directly_and_publishes_a_verified_thumbnail(): void
     {
-        if (! is_executable('/opt/homebrew/bin/vips')) {
+        $binary = (new ExecutableFinder)->find('vips');
+        if ($binary === null) {
             $this->markTestSkipped('libvips CLI is unavailable.');
         }
         config()->set('media-studio.processing.document_thumbnails.enabled', true);
         config()->set('media-studio.processing.document_thumbnails.pdf_backend', 'vips');
-        config()->set('media-studio.processing.document_thumbnails.vips_binary', '/opt/homebrew/bin/vips');
+        config()->set('media-studio.processing.document_thumbnails.vips_binary', $binary);
         $w = $this->workspace();
         $file = $this->uploadDocument($w);
         $row = DB::table('fms_renditions')->first();
@@ -102,14 +226,38 @@ final class DocumentThumbnailsTest extends TestCase
         $this->getJson($this->url($w, 'entries/'.$file['id']))->assertOk()->assertJsonPath('thumbnailState', 'ready');
     }
 
-    public function test_vips_backend_can_encode_avif_without_the_php_image_encoder(): void
+    public function test_vips_rasterizes_small_vector_pages_at_the_configured_thumbnail_size(): void
     {
-        if (! is_executable('/opt/homebrew/bin/vips')) {
+        $binary = (new ExecutableFinder)->find('vips');
+        if ($binary === null) {
             $this->markTestSkipped('libvips CLI is unavailable.');
         }
         config()->set('media-studio.processing.document_thumbnails.enabled', true);
         config()->set('media-studio.processing.document_thumbnails.pdf_backend', 'vips');
-        config()->set('media-studio.processing.document_thumbnails.vips_binary', '/opt/homebrew/bin/vips');
+        config()->set('media-studio.processing.document_thumbnails.vips_binary', $binary);
+        $path = __DIR__.'/fixtures/documents/small-vector.pdf';
+        $profile = app(DocumentThumbnails::class)->recipe((object) [
+            'mime_type' => 'application/pdf', 'size_bytes' => filesize($path),
+        ]);
+        $stream = app(VipsPdfThumbnailGenerator::class)->rasterize($path, $profile);
+        try {
+            $info = getimagesizefromstring(stream_get_contents($stream));
+            self::assertSame([480, 320], array_slice($info, 0, 2));
+            self::assertSame('image/webp', $info['mime']);
+        } finally {
+            fclose($stream);
+        }
+    }
+
+    public function test_vips_backend_can_encode_avif_without_the_php_image_encoder(): void
+    {
+        $binary = (new ExecutableFinder)->find('vips');
+        if ($binary === null) {
+            $this->markTestSkipped('libvips CLI is unavailable.');
+        }
+        config()->set('media-studio.processing.document_thumbnails.enabled', true);
+        config()->set('media-studio.processing.document_thumbnails.pdf_backend', 'vips');
+        config()->set('media-studio.processing.document_thumbnails.vips_binary', $binary);
         config()->set('media-studio.processing.document_thumbnails.format', 'avif');
         $profile = app(DocumentThumbnails::class)->recipe((object) ['mime_type' => 'application/pdf', 'size_bytes' => 100]);
         $stream = app(VipsPdfThumbnailGenerator::class)->rasterize(__DIR__.'/fixtures/documents/portrait.pdf', $profile);
@@ -128,11 +276,7 @@ final class DocumentThumbnailsTest extends TestCase
         config()->set('media-studio.processing.document_thumbnails.pdf_backend', 'vips');
         config()->set('media-studio.processing.document_thumbnails.vips_binary', '/missing/vips');
         $this->uploadDocument($this->workspace());
-        try {
-            $this->artisan('media-studio:renditions:reconcile', ['--documents' => true])->run();
-        } catch (\Throwable) {
-            // The command reports the renderer failure; the database must retain a retryable failure.
-        }
+        $this->artisan('media-studio:renditions:reconcile', ['--documents' => true])->assertFailed();
         $row = DB::table('fms_renditions')->first();
         self::assertSame('failed', $row->state);
         self::assertNull($row->object_key);
@@ -164,6 +308,44 @@ final class DocumentThumbnailsTest extends TestCase
         }
     }
 
+    public function test_plain_text_renders_angle_brackets_and_html_stops_at_a_truncated_hidden_block(): void
+    {
+        $font = '/System/Library/Fonts/Supplemental/Arial.ttf';
+        if (! is_file($font) || ! function_exists('imagettftext')) {
+            $this->markTestSkipped('Unicode test font is unavailable.');
+        }
+        config()->set('media-studio.processing.document_thumbnails.text_font', $font);
+        $input = tmpfile();
+        fwrite($input, '<script>omitted if the file is HTML');
+        $path = stream_get_meta_data($input)['uri'];
+        $generator = app(TextThumbnailGenerator::class);
+        $text = $generator->rasterize($path, ['width' => 480, 'source_extension' => 'txt']);
+        $html = $generator->rasterize($path, ['width' => 480, 'source_extension' => 'html']);
+        try {
+            self::assertNotSame(hash_file('sha256', stream_get_meta_data($html)['uri']), hash_file('sha256', stream_get_meta_data($text)['uri']));
+            $htmlImage = imagecreatefromstring(stream_get_contents($html));
+            self::assertSame('white', $this->documentInk($htmlImage));
+            self::assertSame('visible', $this->documentInk(imagecreatefromstring(stream_get_contents($text))));
+        } finally {
+            fclose($input);
+            fclose($text);
+            fclose($html);
+        }
+    }
+
+    private function documentInk(\GdImage $image): string
+    {
+        for ($y = 24; $y < 70; $y++) {
+            for ($x = 24; $x < 400; $x++) {
+                if (imagecolorat($image, $x, $y) !== 0xffffff) {
+                    return 'visible';
+                }
+            }
+        }
+
+        return 'white';
+    }
+
     public function test_office_generator_requires_explicit_isolated_worker_configuration(): void
     {
         $this->expectException(\RuntimeException::class);
@@ -171,7 +353,15 @@ final class DocumentThumbnailsTest extends TestCase
         app(OfficeThumbnailGenerator::class)->rasterize('/not-read', []);
     }
 
-    public function test_real_office_fixture_produces_only_a_small_raster(): void
+    public static function officeFormats(): iterable
+    {
+        foreach (['docx', 'xlsx', 'pptx'] as $extension) {
+            yield $extension => [$extension];
+        }
+    }
+
+    #[DataProvider('officeFormats')]
+    public function test_real_office_fixture_produces_only_a_small_raster(string $extension): void
     {
         $finder = new ExecutableFinder;
         $binary = getenv('MEDIA_STUDIO_TEST_SOFFICE') ?: ($finder->find('soffice') ?? $finder->find('libreoffice') ?? '');
@@ -183,7 +373,9 @@ final class DocumentThumbnailsTest extends TestCase
         config()->set('media-studio.processing.document_thumbnails.office_isolated_worker', true);
         config()->set('media-studio.processing.document_thumbnails.office_binary', $binary);
         config()->set('media-studio.processing.document_thumbnails.pdf_binary', $pdfBinary);
-        $stream = app(OfficeThumbnailGenerator::class)->rasterize(__DIR__.'/fixtures/documents/sample.docx', ['source_extension' => 'docx', 'width' => 480, 'timeout' => 30, 'max_raster_bytes' => 8388608]);
+        $stream = app(OfficeThumbnailGenerator::class)->rasterize(__DIR__.'/fixtures/documents/sample.'.$extension, [
+            'source_extension' => $extension, 'width' => 480, 'timeout' => 30, 'max_raster_bytes' => 8388608,
+        ]);
         try {
             $info = getimagesizefromstring(stream_get_contents($stream));
             self::assertLessThanOrEqual(480, max($info[0], $info[1]));
@@ -233,5 +425,13 @@ final class FixtureDocumentGenerator implements ThumbnailGenerator
         rewind($output);
 
         return $output;
+    }
+}
+
+final class FailingDocumentRendererFixture implements ThumbnailGenerator
+{
+    public function rasterize(string $sourcePath, array $profile): mixed
+    {
+        throw new \RuntimeException('document_render_failed');
     }
 }

@@ -35,6 +35,22 @@ final class ApiAccessTest extends TestCase
         $this->getJson($this->url($w, 'api-access'))->assertOk()->assertJsonPath('usage.29.requests', 1)->assertJsonPath('usage.29.successes', 1);
     }
 
+    public function test_rest_read_resolves_membership_once_and_rechecks_it_on_the_next_request(): void
+    {
+        $workspace = $this->workspace();
+        $token = $this->issue($workspace);
+
+        DB::enableQueryLog();
+        $this->withToken($token)->getJson($this->api($workspace))->assertOk();
+        $memberships = collect(DB::getQueryLog())->pluck('query')
+            ->filter(fn (string $sql): bool => str_contains($sql, '"fms_memberships"'));
+        DB::disableQueryLog();
+        self::assertCount(1, $memberships);
+
+        DB::table('fms_memberships')->delete();
+        $this->getJson($this->api($workspace))->assertNotFound();
+    }
+
     public function test_read_token_cannot_write_or_cross_workspace_and_grants_do_not_replace_domain_permissions(): void
     {
         $w = $this->workspace();

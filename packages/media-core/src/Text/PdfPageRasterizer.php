@@ -19,10 +19,10 @@ final readonly class PdfPageRasterizer
         return $this->processes->capture([...$this->arguments($page), '-jpeg', '-jpegopt', 'quality=85', $source], $this->timeout, 4194304);
     }
 
-    public function png(string $source, int $page, int $maximum): string
+    public function png(string $source, int $page, int $maximum, bool $cropBox = false): string
     {
         return $this->processes->capture(
-            [...$this->arguments($page), '-png', $source],
+            [...$this->arguments($page), ...($cropBox ? ['-cropbox'] : []), '-png', $source],
             $this->timeout,
             $maximum,
         );

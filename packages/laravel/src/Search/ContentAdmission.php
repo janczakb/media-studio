@@ -24,8 +24,8 @@ final class ContentAdmission
         if ($maximum < 1 || $maximum > 10000) {
             throw new \LogicException('Invalid content queue admission limit.');
         }
-        $pending = DB::table('fms_content_jobs as j')->join('fms_entries as e', 'e.id', '=', 'j.entry_id')->where('e.workspace_id', $workspace->id)->whereIn('j.state', ['queued', 'running'])->limit($maximum)->pluck('j.version_id');
-        if ($pending->count() >= $maximum || ($entry->size_bytes ?? PHP_INT_MAX) > (int) config('media-studio.search.content.max_source_bytes', 1048576)) {
+        if (($entry->size_bytes ?? PHP_INT_MAX) > (int) config('media-studio.search.content.max_source_bytes', 1048576)
+            || $this->atCapacity((int) $workspace->id, $maximum)) {
             return;
         }
         $tenant = TenantIdentity::fromWorkspace($workspace);
@@ -41,5 +41,13 @@ final class ContentAdmission
                 DB::table('fms_content_jobs')->where('version_id', $entry->current_version_id)->update(['state' => 'dispatch_failed', 'updated_at' => now()]);
             }
         });
+    }
+    public function atCapacity(int $workspace, int $maximum): bool
+    {
+        $pending = DB::table('fms_content_jobs as j')->join('fms_entries as e', 'e.id', '=', 'j.entry_id')
+            ->where('e.workspace_id', $workspace)->whereIn('j.state', ['queued', 'running'])
+            ->selectRaw('1 AS pending_job')->limit($maximum);
+
+        return DB::query()->fromSub($pending, 'pending_jobs')->count() >= $maximum;
     }
 }

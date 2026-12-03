@@ -57,9 +57,10 @@ final class LibraryTest extends TestCase
         $child = $this->postJson($this->url($workspace, 'folders'), ['name' => 'Child', 'parent' => $parent])->assertCreated()->json('id');
         DB::enableQueryLog();
         $response = $this->getJson($this->url($workspace).'?view=folders')->assertOk();
-        $childQueries = array_filter(DB::getQueryLog(), static fn (array $query): bool => str_contains($query['query'], 'as "parents"'));
+        $childQueries = array_filter(DB::getQueryLog(), static fn (array $query): bool => str_contains($query['query'], 'AS has_child_folders'));
         DB::disableQueryLog();
         $this->assertCount(1, $childQueries);
+        $this->assertStringContainsString(' order by ', strtolower(array_values($childQueries)[0]['query']));
         $cards = collect($response->json('items'))->keyBy('id');
         $this->assertTrue($cards[$parent]['hasChildFolders']);
         $this->assertFalse($cards[$leaf]['hasChildFolders']);
@@ -130,6 +131,28 @@ final class LibraryTest extends TestCase
         $this->assertCount(1, Storage::disk('studio-test')->allFiles());
         $this->assertDatabaseCount('fms_asset_versions', 1);
         $this->assertDatabaseHas('fms_upload_receipts', ['state' => 'failed']);
+    }
+
+    public function test_details_and_status_each_read_entry_data_in_one_statement(): void
+    {
+        $workspace = $this->workspace();
+        $parent = $this->postJson($this->url($workspace, 'folders'), ['name' => 'Images'])->assertCreated()->json('id');
+        $child = $this->postJson($this->url($workspace, 'folders'), ['name' => 'Nested', 'parent' => $parent])->assertCreated()->json('id');
+
+        DB::enableQueryLog();
+        $this->getJson($this->url($workspace, 'entries/'.$child))->assertOk()
+            ->assertJsonPath('parentId', $parent)->assertJsonPath('parentName', 'Images');
+        $details = collect(DB::getQueryLog())->pluck('query')->filter(fn (string $sql): bool => str_contains($sql, 'from "fms_entries'));
+        DB::flushQueryLog();
+        $this->postJson($this->url($workspace, 'entries/status'), ['ids' => [$child]])->assertOk()
+            ->assertJsonPath('items.0.id', $child)->assertJsonPath('items.0.renditionsRefreshing', false);
+        $status = collect(DB::getQueryLog())->pluck('query')->filter(fn (string $sql): bool => str_contains($sql, 'from "fms_entries'));
+        DB::disableQueryLog();
+
+        $this->assertCount(1, $details);
+        $this->assertStringContainsString('left join "fms_entries" as "parent"', $details->first());
+        $this->assertCount(1, $status);
+        $this->assertStringContainsString('AS renditions_refreshing', $status->first());
     }
 
     public function test_browse_query_count_is_bounded_without_counting_or_loading_entire_library(): void

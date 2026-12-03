@@ -15,7 +15,7 @@ use UseFlex\MediaStudio\Library\Entries;
 
 final class ExtractTextContent
 {
-    public function run(Principal $actor, string $workspaceId, string $entryId, ?TenantIdentity $tenant): string
+    public function run(Principal $actor, string $workspaceId, string $entryId, ?TenantIdentity $tenant, ?string $expectedVersion = null): string
     {
         abort_unless(config('media-studio.search.content.enabled') === true, 404);
         $workspace = app(WorkspaceAccess::class)->resolveForWorker($actor, $workspaceId, $tenant, operation: 'files.process');
@@ -25,13 +25,13 @@ final class ExtractTextContent
             return 'busy';
         }
         try {
-            return $this->extract($actor, $workspaceId, $entryId, $tenant);
+            return $this->extract($actor, $workspaceId, $entryId, $tenant, $expectedVersion);
         } finally {
             $lock->release();
         }
     }
 
-    private function extract(Principal $actor, string $workspaceId, string $entryId, ?TenantIdentity $tenant): string
+    private function extract(Principal $actor, string $workspaceId, string $entryId, ?TenantIdentity $tenant, ?string $expectedVersion = null): string
     {
         abort_unless(config('media-studio.search.content.enabled') === true, 404);
         $access = app(WorkspaceAccess::class);
@@ -39,6 +39,9 @@ final class ExtractTextContent
         $entry = app(Entries::class)->resolve($workspace->id, $entryId);
         // External sources need their own explicit processing contract; never infer write authority.
         abort_unless($entry->source_kind === 'managed' && $entry->trashed_at === null, 403);
+        if ($expectedVersion !== null && $entry->current_version_id !== $expectedVersion) {
+            return 'obsolete';
+        }
         $version = DB::table('fms_asset_versions')->where('entry_id', $entry->id)->where('id', $entry->current_version_id)->first();
         abort_if($version === null, 404);
         $settings = config('media-studio.search.content', []);
@@ -94,11 +97,11 @@ final class ExtractTextContent
             abort_unless(DB::table('fms_entries')->where('id', $entry->id)->where('current_version_id', $version->id)->whereNull('trashed_at')->exists(), 409);
         };
         if ($pdf) {
-            $result = app(PdfTextExtractor::class)->extract($input, $characters, $beforeOcr);
+            $result = app(PdfTextExtractor::class)->extract($input, $characters, $beforeOcr, $workspace);
         } else {
             if ($imageOcr) {
                 $beforeOcr();
-                $input = app(OcrImage::class)->recognize($input);
+                $input = app(OcrImage::class)->recognize($input, $workspace);
             }
             $result = app(TextExtractor::class)->extract($input, $imageOcr ? 'text/plain' : $mime, $characters);
         }

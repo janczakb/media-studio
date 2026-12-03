@@ -53,6 +53,64 @@ final class WorkspaceRetirementTest extends TestCase
         $this->assertDatabaseMissing('fms_entries', ['public_id' => $file]);
     }
 
+    public function test_retirement_refuses_to_delete_a_workspace_that_still_has_application_references(): void
+    {
+        $workspace = $this->workspace('Referenced');
+        $file = $this->withHeader('Idempotency-Key', (string) Str::ulid())->postJson($this->url($workspace, 'uploads'), [
+            'file' => UploadedFile::fake()->image('referenced.png'),
+        ])->assertCreated()->json('id');
+        $entry = DB::table('fms_entries')->where('public_id', $file)->first();
+        $usage = DB::table('fms_usages')->insertGetId([
+            'workspace_id' => $entry->workspace_id, 'entry_id' => $entry->id, 'owner_key' => str_repeat('a', 64),
+            'owner_type' => 'record', 'owner_id' => '12', 'attribute' => 'body', 'slot' => 'image',
+        ]);
+
+        $this->postJson($this->url($workspace, 'retirement'), ['confirmName' => 'Referenced', 'mode' => 'delete'])->assertConflict();
+        $this->assertDatabaseHas('fms_workspaces', ['id' => $entry->workspace_id, 'retirement_id' => null]);
+        $this->assertDatabaseHas('fms_usages', ['id' => $usage]);
+        $this->getJson($this->url($workspace, 'entries/'.$file))->assertOk();
+    }
+
+    public function test_move_keeps_the_source_record_when_the_copied_bytes_fail_verification(): void
+    {
+        $source = $this->workspace('Source');
+        $target = $this->workspace('Destination');
+        $file = $this->withHeader('Idempotency-Key', (string) Str::ulid())->postJson($this->url($source, 'uploads'), [
+            'file' => UploadedFile::fake()->createWithContent('original.txt', 'original'),
+        ])->assertCreated()->json('id');
+        $entry = DB::table('fms_entries')->where('public_id', $file)->first();
+        $version = DB::table('fms_asset_versions')->where('id', $entry->current_version_id)->first();
+        $disk = Storage::disk($version->disk);
+        $disk->put($version->object_key, 'modified');
+        $operation = $this->postJson($this->url($source, 'retirement'), [
+            'confirmName' => 'Source', 'mode' => 'move', 'target' => $target,
+        ])->assertAccepted()->json('id');
+
+        app(WorkspaceRetirement::class)->step($operation);
+        $this->assertDatabaseHas('fms_workspace_operations', ['id' => $operation, 'state' => 'failed']);
+        $this->assertDatabaseHas('fms_workspace_objects', ['operation' => $operation, 'source_id' => $version->id, 'copied_at' => null]);
+        $this->assertDatabaseHas('fms_asset_versions', ['id' => $version->id, 'object_key' => $version->object_key]);
+        $this->assertDatabaseHas('fms_entries', ['id' => $entry->id, 'workspace_id' => $entry->workspace_id]);
+
+        $disk->put($version->object_key, 'original');
+        $this->postJson('/media-studio/api/v1/workspace-operations/'.$operation.'/retry')->assertOk();
+        $this->finish($operation);
+        $targetKey = DB::table('fms_asset_versions')->where('id', $version->id)->value('object_key');
+        $this->assertSame('original', $disk->get($targetKey));
+    }
+
+    public function test_replaying_admission_returns_saved_operation_and_rejects_another_mode(): void
+    {
+        $source = $this->workspace('Remove');
+        $target = $this->workspace('Destination');
+        $url = $this->url($source, 'retirement');
+        $request = ['confirmName' => 'Remove', 'mode' => 'delete'];
+        $id = $this->postJson($url, $request)->assertAccepted()->json('id');
+        $this->postJson($url, $request)->assertAccepted()->assertJsonPath('id', $id);
+        $this->postJson($url, ['confirmName' => 'Remove', 'mode' => 'move', 'target' => $target])->assertConflict();
+        $this->assertDatabaseCount('fms_workspace_operations', 1);
+    }
+
     public function test_worker_stops_on_revoked_ownership_and_can_resume_after_owner_reauthorization(): void
     {
         $source = $this->workspace('Paused');

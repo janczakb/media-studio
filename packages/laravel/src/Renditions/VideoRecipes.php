@@ -5,14 +5,19 @@ declare(strict_types=1);
 namespace UseFlex\MediaStudio\Renditions;
 
 use InvalidArgumentException;
+use UseFlex\MediaStudio\Processing\RenditionExecution;
 
 final class VideoRecipes
 {
     public static function recipes(): array
     {
         $settings = config('media-studio.processing.video', []);
-        $connection = config('media-studio.processing.connection') ?: config('queue.default');
-        if (($settings['enabled'] ?? false) !== true || config('queue.connections.'.$connection.'.driver', 'sync') === 'sync') {
+        if (($settings['enabled'] ?? false) !== true) {
+            return [];
+        }
+
+        $execution = RenditionExecution::native('video');
+        if ($execution->mode === 'queue' && ! $execution->hasAsyncQueue()) {
             return [];
         }
 

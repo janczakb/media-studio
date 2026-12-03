@@ -7,6 +7,7 @@ namespace UseFlex\MediaCore\Intelligence;
 use UseFlex\MediaCore\Images\GdImageRenderer;
 use UseFlex\MediaCore\Images\ImagePreset;
 use UseFlex\MediaCore\Images\ImagickImageRenderer;
+use UseFlex\MediaCore\Storage\VerifiedStreamCopy;
 
 /** Ephemeral provider-compatible derivative: never persists or replaces delivery conversions. */
 final class AnalysisImage
@@ -14,7 +15,7 @@ final class AnalysisImage
     public function __construct(private readonly GdImageRenderer|ImagickImageRenderer $renderer, private readonly int $maxBytes = 10485760, private readonly int $maxPixels = 16000000) {}
 
     /** @param resource $input The caller owns this stream; temporary outputs are discarded. */
-    public function prepare(mixed $input, string $sha256): string
+    public function prepare(mixed $input, string $sha256, ?int $expectedSize = null): string
     {
         $maxBytes = $this->maxBytes;
         $maxPixels = $this->maxPixels;
@@ -27,10 +28,18 @@ final class AnalysisImage
             if (! is_resource($input) || ! is_resource($source) || ! is_resource($output)) {
                 throw new \RuntimeException('Analysis staging unavailable.');
             }
-            $copied = stream_copy_to_stream($input, $source, $maxBytes + 1);
             $path = stream_get_meta_data($source)['uri'];
-            if ($copied === false || $copied > $maxBytes || (! preg_match('/\A[a-f0-9]{64}\z/', $sha256) || ! hash_equals($sha256, hash_file('sha256', $path)))) {
-                throw new \RuntimeException('Analysis source changed or exceeds limits.');
+            if ($expectedSize !== null) {
+                if ($expectedSize > $maxBytes) {
+                    throw new \RuntimeException('Analysis source changed or exceeds limits.');
+                }
+                VerifiedStreamCopy::copy($input, $source, $expectedSize, $sha256);
+            } else {
+                $copied = stream_copy_to_stream($input, $source, $maxBytes + 1);
+                $digest = $copied === false || $copied > $maxBytes ? false : hash_file('sha256', $path);
+                if ($digest === false || ! hash_equals($sha256, $digest)) {
+                    throw new \RuntimeException('Analysis source changed or exceeds limits.');
+                }
             }
             $renderer = $this->renderer;
             $image = $renderer->open($path, $maxPixels);

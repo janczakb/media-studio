@@ -66,13 +66,16 @@ final class SourceSynchronizer
                     app(SourceIndexer::class)->refreshForWorker($workspace, $mount, $principal, $rows, fn ($mapping) => $this->missing($table, $mapping, $config));
                 }, 3);
             } else {
+                $disk = Storage::disk($mount->config['disk']);
+                $mountRevision = $mount->revision();
+                $changedPaths = [];
                 foreach ($rows as $mapping) {
                     // Changed mount roots are never evidence that old source objects were deleted.
-                    if ($mapping->mount_revision !== $mount->revision()) {
+                    if ($mapping->mount_revision !== $mountRevision) {
                         continue;
                     }
                     try {
-                        $metadata = DiskObjectMetadata::read(Storage::disk($mount->config['disk']), $mount->path($mapping->object_key));
+                        $metadata = DiskObjectMetadata::read($disk, $mount->path($mapping->object_key), includeMime: false);
                     } catch (\Throwable $error) {
                         if (! $this->isMissing($error)) {
                             throw $error;
@@ -85,6 +88,9 @@ final class SourceSynchronizer
                         continue;
                     }
                     if ((int) $mapping->modified_at === $metadata['modified'] && (int) $mapping->size_bytes === $metadata['size']) {
+                        if ($mapping->missing_since === null && $mapping->missing_at === null && (int) $mapping->missing_checks === 0) {
+                            continue;
+                        }
                         DB::transaction(function () use ($fence, $table, $mapping): void {
                             $fence();
                             $current = DB::table('fms_entries')->where('id', $mapping->entry_id)->lockForUpdate()->value('current_version_id');
@@ -95,8 +101,10 @@ final class SourceSynchronizer
 
                         continue;
                     }
-                    // Reuse authoritative import logic, retaining identity and regenerating versions only on change.
-                    app(DiskIndexer::class)->importPage($principal, $config['workspace'], $mount->key, [$mapping->object_key], true, $fence);
+                    $changedPaths[] = $mapping->object_key;
+                }
+                if ($changedPaths !== []) {
+                    app(DiskIndexer::class)->importPage($principal, $config['workspace'], $mount->key, $changedPaths, true, $fence);
                 }
             }
             DB::transaction(function () use ($fence, $state, $lease, $rows): void {

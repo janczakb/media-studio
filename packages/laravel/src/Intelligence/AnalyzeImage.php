@@ -44,7 +44,8 @@ final class AnalyzeImage
             }
             app(WorkspaceAccess::class)->resolveForWorker($actor, $workspaceId, $tenant, operation: 'files.process');
             abort_unless(DB::table('fms_entries')->where('id', $entry->id)->where('current_version_id', $entry->current_version_id)->whereNull('trashed_at')->exists(), 409);
-            $result = app($profile['adapter'])->analyze($bytes, $mime, $profile);
+            $result = app(\UseFlex\MediaStudio\Administration\AiMetrics::class)->measure($workspace, 'image_analysis', $profile['provider'], $profile['model'] ?? null,
+                    static fn () => app($profile['adapter'])->analyze($bytes, $mime, $profile));
 
             return DB::transaction(function () use ($actor, $workspaceId, $tenant, $entryId, $entry, $id, $profile, $result): string {
                 $workspace = app(WorkspaceAccess::class)->resolveForWorker($actor, $workspaceId, $tenant, lock: true, operation: 'files.process');

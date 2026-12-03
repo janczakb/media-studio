@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import { type Messages } from '../../ui';
 export type LibraryLayout = 'grid' | 'large-grid' | 'list';
 export declare function LayoutControl({ layout, onChange, portal, t }: {
@@ -6,11 +7,18 @@ export declare function LayoutControl({ layout, onChange, portal, t }: {
     portal: HTMLDivElement;
     t: Messages;
 }): import("react/jsx-runtime").JSX.Element;
-export declare function UploadMenu({ upload, folder, portal, t }: {
+type ExternalUploadTrigger = {
+    ref: RefObject<HTMLElement>;
+    open: boolean;
+    setOpen: (open: boolean) => void;
+    focus: 'first' | 'last';
+};
+export declare function UploadMenu({ upload, folder, portal, t, trigger }: {
     upload: () => void;
     folder?: (() => void) | undefined;
     portal: HTMLDivElement;
     t: Messages;
+    trigger?: ExternalUploadTrigger;
 }): import("react/jsx-runtime").JSX.Element;
 export declare function CreateMenu({ createFolder, note, portal, t }: {
     note?: (() => void) | undefined;
@@ -27,3 +35,4 @@ export declare function LibraryCreationActions({ upload, uploadFolder, createFol
     portal: HTMLDivElement;
     t: Messages;
 }): import("react/jsx-runtime").JSX.Element;
+export {};

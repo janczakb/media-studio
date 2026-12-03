@@ -145,8 +145,10 @@ test('mobile choice menus stay inside the viewport and respect the selection bou
     await page.getByRole('button', {name: 'Extension', exact: true}).click();
     const dialog = page.getByRole('dialog', {name: 'Extension', exact: true});
     await expect(dialog.getByRole('option',{name:'EXT 000',exact:true})).toBeVisible();
-    const box = await dialog.boundingBox();
-    assert.ok(box.x >= 0 && box.x + box.width <= 390, JSON.stringify(box));
+    await expect.poll(async () => {
+      const box = await dialog.boundingBox();
+      return box !== null && box.x >= 0 && box.x + box.width <= 390;
+    }).toBe(true);
     const insets=await dialog.getByRole('option',{name:'EXT 000',exact:true}).evaluate(row=>{
       const list=row.closest('[role=listbox]');
       const surface=list.closest('[role=dialog]').getBoundingClientRect();

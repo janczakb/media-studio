@@ -41,21 +41,27 @@ final class TreeOperations
         abort_unless(strlen($key) >= 16 && strlen($key) <= 64, 422);
         $hash = hash('sha256', $principal->key());
         $fingerprint = hash('sha256', json_encode([$kind, $items], JSON_THROW_ON_ERROR));
-        $w = $this->access->resolve($principal, $workspaceId);
-        $existing = DB::table('fms_tree_operations')->where('workspace_id', $w->id)->where('principal_hash', $hash)->where('request_key', $key)->first();
-        if ($existing !== null) {
-            abort_unless(hash_equals($existing->fingerprint, $fingerprint), 409, 'The operation key was already used.');
-
-            return $this->status($principal, $workspaceId, $existing->id);
-        }
         $id = DB::transaction(function () use ($principal, $workspaceId, $kind, $items, $key, $hash, $fingerprint): string {
+            // Check the receipt after locking so overlapping retries see the committed operation.
+            $workspace = $this->access->resolve($principal, $workspaceId, lock: true);
+            $existing = DB::table('fms_tree_operations')->where('workspace_id', $workspace->id)
+                ->where('principal_hash', $hash)->where('request_key', $key)->first(['id', 'fingerprint']);
+            if ($existing !== null) {
+                abort_unless(hash_equals($existing->fingerprint, $fingerprint), 409, 'The operation key was already used.');
+
+                return $existing->id;
+            }
+
             $workspace = $this->access->resolve($principal, $workspaceId, write: true, lock: true);
             $this->authorize($principal, $workspace, $kind);
+            $rows = DB::table('fms_entries')->where('workspace_id', $workspace->id)
+                ->whereIn('public_id', array_column($items, 'id'))->get()->keyBy('public_id');
             $roots = [];
             foreach ($items as $item) {
-                $row = $this->entries->resolve($workspace->id, strtoupper($item['id']));
+                $row = $rows->get($item['id']);
+                abort_if($row === null, 404);
                 app(SourcePolicy::class)->managed($row);
-                abort_unless((int) $row->revision === (int) $item['revision'], 409, 'An item changed. Refresh before retrying.');
+                abort_unless((int) $row->revision === $item['revision'], 409, 'An item changed. Refresh before retrying.');
                 abort_unless($kind === 'trash' ? $row->trashed_at === null : $row->trashed_at !== null, 409, 'The item state changed.');
                 abort_if(isset($roots[$row->id]), 422, 'Duplicate operation root.');
                 $roots[$row->id] = $row;
@@ -66,9 +72,9 @@ final class TreeOperations
                 'request_key' => $key, 'fingerprint' => $fingerprint, 'operation' => $kind, 'state' => 'preparing',
                 'roots' => json_encode(array_column($items, 'id'), JSON_THROW_ON_ERROR), 'discovered' => count($roots), 'examined' => 0,
                 'created_at' => now(), 'updated_at' => now()]);
-            foreach ($roots as $row) {
-                DB::table('fms_tree_operation_nodes')->insert(['operation_id' => $id, 'entry_id' => $row->id, 'revision' => $row->revision, 'group_id' => $row->trash_group_id]);
-            }
+            DB::table('fms_tree_operation_nodes')->insert(array_values(array_map(static fn (object $row): array => [
+                'operation_id' => $id, 'entry_id' => $row->id, 'revision' => $row->revision, 'group_id' => $row->trash_group_id,
+            ], $roots)));
             DB::table('fms_workspaces')->where('id', $workspace->id)->update(['tree_operation_id' => $id]);
             app(NavigationChanges::class)->record((int) $workspace->id, 'invalidate', ['operationId' => $id]);
 
@@ -83,11 +89,7 @@ final class TreeOperations
         [$workspace, $operation] = $this->resolve($principal, $workspaceId, $id);
         $roots = json_decode($operation->roots, true, 8, JSON_THROW_ON_ERROR);
         $items = $operation->state === 'completed'
-            ? DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $roots)->get()->map(function ($row) use ($workspace) {
-                $row->workspace_public_id = $workspace->public_id;
-
-                return $this->entries->card($row);
-            })->all() : [];
+            ? DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $roots)->get()->map(fn (object $row): array => $this->entries->card($row, $workspace->public_id))->all() : [];
 
         return ['treeOperation' => ['id' => $id, 'state' => $operation->state, 'operation' => $operation->operation,
             'discovered' => (int) $operation->discovered, 'examined' => (int) $operation->examined, 'error' => $operation->error], 'items' => $items];
@@ -95,52 +97,102 @@ final class TreeOperations
 
     public function advance(Principal $principal, string $workspaceId, string $id): array
     {
-        $this->resolve($principal, $workspaceId, $id);
+        $authorized = false;
         try {
-            DB::transaction(function () use ($principal, $workspaceId, $id): void {
+            DB::transaction(function () use ($principal, $workspaceId, $id, &$authorized): void {
+                $authorized = false;
                 [$workspace, $operation] = $this->resolve($principal, $workspaceId, $id, true);
+                $authorized = true;
                 if ($operation->state !== 'preparing') {
                     return;
                 }
                 abort_unless($workspace->tree_operation_id === $id, 409, 'The operation lock changed.');
-                $budget = min(500, max(10, (int) config('media-studio.trash.tree_batch_size', 200)));
-                $deadline = microtime(true) + .35;
-                while ($budget > 0 && microtime(true) < $deadline) {
-                    $node = DB::table('fms_tree_operation_nodes')->where('operation_id', $id)->where('expanded', false)->orderBy('entry_id')->first();
-                    if ($node === null) {
-                        $this->commit($workspace, $operation, $principal);
-
-                        return;
-                    }
-                    $entry = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', $node->entry_id)->first();
-                    abort_if($entry === null, 409, 'An operation item disappeared.');
-                    $this->check($entry, $node, $operation->operation);
-                    $budget--;
-                    $children = collect();
-                    if ($entry->kind === 'folder' && ($operation->operation === 'trash' || $node->group_id !== null)) {
-                        $children = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('parent_scope', $entry->id)->where('id', '>', $node->after_id)
-                            ->when($operation->operation === 'trash', fn ($q) => $q->whereNull('trashed_at'), fn ($q) => $q->whereNotNull('trashed_at')->where('trash_group_id', $node->group_id))
-                            ->orderBy('id')->limit(max(1, $budget))->get(['id', 'revision', 'trash_group_id']);
-                    }
-                    $inserted = $children->isEmpty() ? 0 : DB::table('fms_tree_operation_nodes')->insertOrIgnore($children->map(fn ($child) => [
-                        'operation_id' => $id, 'entry_id' => $child->id, 'revision' => $child->revision, 'group_id' => $child->trash_group_id,
-                    ])->all());
-                    DB::table('fms_tree_operation_nodes')->where('operation_id', $id)->where('entry_id', $entry->id)->update([
-                        'after_id' => $children->last()?->id ?? $node->after_id, 'expanded' => $children->isEmpty(),
-                    ]);
-                    DB::table('fms_tree_operations')->where('id', $id)->increment('discovered', $inserted, ['updated_at' => now()]);
-                    if ($children->isEmpty()) {
-                        DB::table('fms_tree_operations')->where('id', $id)->increment('examined');
-                    }
-                    $budget -= $children->count();
-                }
+                $this->prepare($workspace, $operation, $principal);
             }, 3);
         } catch (HttpExceptionInterface $error) {
-            // Permission/tenant failure must not expose operation state to a different actor.
+            if (! $authorized) {
+                throw $error;
+            }
             $this->finishFailure($principal, $workspaceId, $id, $error->getMessage());
         }
 
         return $this->status($principal, $workspaceId, $id);
+    }
+
+    private function prepare(object $workspace, object $operation, Principal $principal): void
+    {
+        $id = $operation->id;
+        $trash = $operation->operation === 'trash';
+        $budget = min(500, max(10, (int) config('media-studio.trash.tree_batch_size', 200)));
+        $deadline = hrtime(true) + 350_000_000;
+        $discovered = 0;
+        $examined = 0;
+        $frontier = DB::table('fms_tree_operation_nodes')->where('operation_id', $id)->where('expanded', false);
+
+        while ($budget > 0 && hrtime(true) < $deadline) {
+            $page = (clone $frontier)->orderBy('entry_id')->limit(min(120, $budget))->get();
+            if ($page->isEmpty()) {
+                $this->commit($workspace, $operation, $principal);
+                break;
+            }
+            $entries = $this->preflightEntries($workspace, $page->pluck('entry_id')->all(), $trash);
+            $complete = [];
+            foreach ($page as $node) {
+                if ($budget <= 0 || hrtime(true) >= $deadline) {
+                    break;
+                }
+                $entry = $entries->get($node->entry_id);
+                abort_if($entry === null, 409, 'An operation item disappeared.');
+                $this->check($entry, $node, $operation->operation);
+                $expand = $entry->kind === 'folder' && ($trash || $node->group_id !== null);
+                if ($expand && $budget < 2) {
+                    // Reserve space for both the folder and at least one child.
+                    $budget = 0;
+                    break;
+                }
+                $budget--;
+                if ($expand) {
+                    $children = DB::table('fms_entries')->where('workspace_id', $workspace->id)
+                        ->where('parent_id', $entry->id)->where('parent_scope', $entry->id)->where('id', '>', $node->after_id)
+                        ->when($trash, fn ($q) => $q->whereNull('trashed_at'),
+                            fn ($q) => $q->whereNotNull('trashed_at')->where('trash_group_id', $node->group_id))
+                        ->orderBy('id')->limit($budget + 1)->get(['id', 'revision', 'trash_group_id']);
+                    $hasMore = $children->count() > $budget;
+                    $batch = $children->take($budget);
+                    if ($batch->isNotEmpty()) {
+                        $discovered += DB::table('fms_tree_operation_nodes')->insertOrIgnore($batch->map(static fn (object $child): array => [
+                            'operation_id' => $id, 'entry_id' => $child->id, 'revision' => $child->revision, 'group_id' => $child->trash_group_id,
+                        ])->all());
+                        $budget -= $batch->count();
+                    }
+                    if ($hasMore) {
+                        (clone $frontier)->where('entry_id', $entry->id)->update(['after_id' => $batch->last()->id]);
+                        continue;
+                    }
+                }
+                $complete[] = $entry->id;
+            }
+            if ($complete !== []) {
+                $examined += (clone $frontier)->whereIn('entry_id', $complete)->update(['expanded' => true]);
+            }
+        }
+
+        if ($examined > 0 || $discovered > 0) {
+            DB::table('fms_tree_operations')->where('id', $id)
+                ->incrementEach(['discovered' => $discovered, 'examined' => $examined], ['updated_at' => now()]);
+        }
+    }
+
+    private function preflightEntries(object $workspace, array $ids, bool $trash): \Illuminate\Support\Collection
+    {
+        $query = DB::table('fms_entries as e')->where('e.workspace_id', $workspace->id)->whereIn('e.id', $ids)
+            ->select('e.id', 'e.kind', 'e.source_kind', 'e.revision', 'e.purging_at', 'e.trashed_at', 'e.trash_group_id');
+        $blocked = $trash
+            ? DB::table('fms_usages as usage')->whereColumn('usage.entry_id', 'e.id')
+            : DB::table('fms_tree_operations as g')->whereColumn('g.id', 'e.trash_group_id')->whereNotNull('g.purging_at');
+        $blocked->selectRaw('1');
+
+        return $query->selectRaw('EXISTS ('.$blocked->toSql().') AS blocked', $blocked->getBindings())->get()->keyBy('id');
     }
 
     /** Trusted maintenance entry point, never accepts a client-provided tenant context. */
@@ -215,10 +267,10 @@ final class TreeOperations
         app(SourcePolicy::class)->managed($entry);
         abort_unless((int) $entry->revision === (int) $node->revision, 409, 'An operation item changed.');
         if ($kind === 'trash') {
-            abort_if($entry->trashed_at !== null || DB::table('fms_usages')->where('entry_id', $entry->id)->exists(), 409, 'A folder contains an unavailable or application-referenced item.');
+            abort_if($entry->trashed_at !== null || (bool) $entry->blocked, 409, 'A folder contains an unavailable or application-referenced item.');
         } else {
             abort_if($entry->trashed_at === null || $entry->trash_group_id !== $node->group_id, 409, 'A trash item changed.');
-            abort_if($node->group_id !== null && DB::table('fms_tree_operations')->where('id', $node->group_id)->whereNotNull('purging_at')->exists(), 409, 'Permanent cleanup of this group has already started.');
+            abort_if((bool) $entry->blocked, 409, 'Permanent cleanup of this group has already started.');
         }
     }
 

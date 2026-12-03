@@ -192,5 +192,8 @@ final class FileOperationsTest extends TestCase
         $this->withHeader('Range', 'bytes=200-300')->get($url)->assertStatus(416);
         $this->withHeader('Range', 'bytes=0-1,5-8')->get($url)->assertStatus(416);
         $this->withHeader('Range', 'bytes=-0')->get($url)->assertStatus(416);
+        $this->head($url, ['Range' => 'bytes=0-1'])->assertOk()->assertHeader('Content-Length', '22')->assertHeaderMissing('Content-Range');
+        $this->get($url, ['Range' => 'bytes=0-1', 'If-Range' => '"old-version"'])->assertOk()
+            ->assertHeaderMissing('Content-Range')->assertStreamedContent('Original project brief');
     }
 }

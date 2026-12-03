@@ -73,6 +73,26 @@ final class SearchSynchronizationTest extends TestCase
         $this->assertSame(0, DB::table('fms_search_receipts')->count());
     }
 
+    public function test_delayed_acknowledgement_cannot_overwrite_a_newer_pending_task(): void
+    {
+        $this->fixture();
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), '/tasks/')) {
+                DB::table('fms_search_syncs')->where('task_id', 10)->update(['task_id' => 11]);
+
+                return Http::response(['status' => 'succeeded']);
+            }
+
+            return Http::response(['taskUid' => 10]);
+        });
+        $sync = app(SearchSynchronizer::class);
+        $this->assertSame('submitted', $sync->run()['state']);
+
+        $this->assertSame('busy', $sync->run()['state']);
+        $this->assertDatabaseHas('fms_search_syncs', ['task_id' => 11, 'after_id' => 0]);
+        $this->assertDatabaseCount('fms_search_receipts', 0);
+    }
+
     public function test_failed_task_retries_without_advancing_checkpoint_and_http_failure_retains_pending(): void
     {
         $this->fixture();

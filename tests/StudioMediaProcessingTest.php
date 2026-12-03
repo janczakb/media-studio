@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
+use UseFlex\MediaCore\Images\GdImageRenderer;
 use UseFlex\MediaCore\Images\ImagePreset;
 use UseFlex\MediaCore\Images\ImagickImageRenderer;
 use UseFlex\MediaStudio\Identity\Principal;
@@ -169,11 +170,13 @@ final class StudioMediaProcessingTest extends TestCase
             'AVIF clean' => ['avif', 'libaom-av1', true],
             'WebP metadata' => ['webp', 'libwebp', false],
             'AVIF metadata' => ['avif', 'libaom-av1', false],
+            'Black-only video fallback' => ['webp', 'libwebp', true, true],
+            'Command mode without a worker' => ['webp', 'libwebp', true, false, true],
         ];
     }
 
     #[DataProvider('videoPosters')]
-    public function test_real_mov_upload_queues_poster_and_compressed_playback_and_keeps_original(string $format, string $encoder, bool $stripMetadata): void
+    public function test_real_mov_upload_queues_poster_and_compressed_playback_and_keeps_original(string $format, string $encoder, bool $stripMetadata, bool $allBlack = false, bool $command = false): void
     {
         $configured = config('media-studio.processing.video.ffmpeg');
         $ffmpeg = $configured ?? (new ExecutableFinder)->find('ffmpeg');
@@ -185,17 +188,25 @@ final class StudioMediaProcessingTest extends TestCase
             $this->markTestSkipped('FFmpeg encoder '.$encoder.' is required. Configure FLEX_MEDIA_STUDIO_FFMPEG to test a full build.');
         }
 
+        if ($command && (new ExecutableFinder)->find('pdftoppm') === null) {
+            $this->markTestSkipped('Poppler is required for the combined command test.');
+        }
         $sample = tmpfile();
         $path = stream_get_meta_data($sample)['uri'];
         try {
-            (new Process([$ffmpeg, '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=80x60:d=0.5', '-c:v', 'mpeg4', '-metadata', 'title=Studio original title', '-f', 'mov', $path]))->mustRun();
+            $fixture = $allBlack
+                ? 'color=c=black:s=80x60:d=0.6,setsar=2/1'
+                : 'color=c=black:s=80x60:d=0.16[a];color=c=blue:s=80x60:d=0.44[b];[a][b]concat=n=2:v=1:a=0,setsar=2/1';
+            (new Process([$ffmpeg, '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', $fixture, '-c:v', 'mpeg4', '-metadata', 'title=Studio original title', '-f', 'mov', $path]))->mustRun();
             config()->set([
-                'media-studio.processing.connection' => 'database',
+                'media-studio.processing.connection' => $command ? 'sync' : 'database',
                 'queue.connections.database.driver' => 'database',
                 'queue.connections.database.connection' => 'testing',
                 'queue.connections.database.table' => 'studio_test_jobs',
                 'queue.failed.driver' => null,
-                'media-studio.processing.queue' => 'media-video-test',
+                'media-studio.processing.queue' => 'media-general-test',
+                'media-studio.processing.video.queue' => 'media-video-test',
+                'media-studio.processing.video.execution' => $command ? 'command' : 'queue',
                 'media-studio.processing.video.enabled' => true,
                 'media-studio.processing.video.compress' => true,
                 'media-studio.processing.video.ffmpeg' => $ffmpeg,
@@ -215,17 +226,45 @@ final class StudioMediaProcessingTest extends TestCase
             $file = $this->withHeader('Idempotency-Key', 'video-studio-000001')->postJson($this->url($workspace, 'uploads'), [
                 'file' => new UploadedFile($path, 'sample.mov', null, null, true),
             ])->assertCreated()->assertJsonPath('previewState', 'queued')->assertJsonPath('thumbnailState', 'queued')->json();
-            $this->assertDatabaseCount('studio_test_jobs', 1);
+            $this->assertDatabaseCount('studio_test_jobs', $command ? 0 : 1);
             $source = DB::table('fms_asset_versions')->where('id', $file['versionId'])->first();
             $hash = hash_file('sha256', $path);
-            $this->artisan('queue:work', [
-                'connection' => 'database', '--queue' => 'media-video-test', '--once' => true, '--tries' => 1, '--timeout' => 120,
-            ])->assertSuccessful();
+            if ($command) {
+                config()->set('media-studio.processing.native.image_execution', 'command');
+                config()->set('media-studio.processing.document_thumbnails.enabled', true);
+                $image = $this->withHeader('Idempotency-Key', 'mixed-command-image')->postJson($this->url($workspace, 'uploads'), [
+                    'file' => UploadedFile::fake()->image('photo.png', 100, 50),
+                ])->assertCreated()->assertJsonPath('thumbnailState', 'queued')->json('id');
+                $pdf = $this->withHeader('Idempotency-Key', 'mixed-command-document')->postJson($this->url($workspace, 'uploads'), [
+                    'file' => new UploadedFile(__DIR__.'/fixtures/documents/portrait.pdf', 'brochure.pdf', 'application/pdf', null, true),
+                ])->assertCreated()->assertJsonPath('thumbnailState', 'queued')->json('id');
+                $this->artisan('media-studio:renditions:reconcile')->assertSuccessful();
+                $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertJsonPath('thumbnailState', 'queued');
+                $this->artisan('media-studio:renditions:reconcile', ['--run' => true])->assertSuccessful();
+                foreach ([$image, $pdf] as $entryId) {
+                    $this->get($this->url($workspace, 'entries/'.$entryId.'/thumbnail'))->assertOk()->assertHeader('Content-Type', 'image/webp');
+                }
+            } else {
+                $this->artisan('queue:work', [
+                    'connection' => 'database', '--queue' => 'media-video-test', '--once' => true, '--tries' => 1, '--timeout' => 120,
+                ])->assertSuccessful();
+            }
             $this->assertDatabaseCount('studio_test_jobs', 0);
             $entry = 'entries/'.$file['id'];
             $this->getJson($this->url($workspace, $entry))->assertOk()
                 ->assertJsonPath('previewState', 'ready')->assertJsonPath('thumbnailState', 'ready');
             $this->get($this->url($workspace, $entry.'/thumbnail'))->assertOk()->assertHeader('Content-Type', 'image/'.$format);
+            $poster = DB::table('fms_renditions')->where('version_id', $file['versionId'])->where('mime_type', 'image/'.$format)->sole();
+            $this->assertSame([80, 30], [(int) $poster->width, (int) $poster->height]);
+            if (GdImageRenderer::supports($format)) {
+                $picture = imagecreatefromstring(Storage::disk($poster->disk)->get($poster->object_key));
+                $pixel = imagecolorat($picture, 40, 15);
+                if ($allBlack) {
+                    $this->assertLessThan(25, $pixel & 255);
+                } else {
+                    $this->assertGreaterThan(150, $pixel & 255, 'A black opening frame must not be used as the poster.');
+                }
+            }
             $this->get($this->url($workspace, $entry.'/preview'), ['Range' => 'bytes=0-31'])
                 ->assertStatus(206)->assertHeader('Content-Type', 'video/mp4')->assertHeader('Content-Length', '32');
             $this->assertSame($hash, hash('sha256', Storage::disk($source->disk)->get($source->object_key)));

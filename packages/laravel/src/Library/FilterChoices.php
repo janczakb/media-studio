@@ -52,7 +52,9 @@ final class FilterChoices
 
             return ['items' => array_map(static fn (string $value): array => ['id' => $value, 'label' => $kind === 'extensions' ? '.'.$value : $value], $items), 'nextCursor' => $hasMore ? $encode([end($items)]) : null, 'hasMore' => $hasMore];
         }
-        $query = DB::table('fms_tags as t')->join('fms_entry_tags as et', 't.id', '=', 'et.tag_id')->join('fms_entries as e', 'e.id', '=', 'et.entry_id')
+        $managed = $after === null || count($after) === 2 ? app(TagDirectory::class)->managedQuery($workspace) : null;
+        abort_if($after !== null && count($after) === 2 && $managed === null, 422, 'Tag sources changed. Restart pagination.');
+        $query = $managed ?? DB::table('fms_tags as t')->join('fms_entry_tags as et', 't.id', '=', 'et.tag_id')->join('fms_entries as e', 'e.id', '=', 'et.entry_id')
             ->where('t.workspace_id', $workspace->id)->where('e.workspace_id', $workspace->id)->whereNull('e.trashed_at');
         if (isset($data['locale'])) {
             $query->where('t.locale', $data['locale']);
@@ -61,22 +63,37 @@ final class FilterChoices
             $query->whereRaw("t.normalized_name LIKE ? ESCAPE '!'", [str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search).'%']);
         }
         if ($after !== null) {
-            abort_unless(count($after) === 3 && is_string($after[0]) && is_int($after[1]) && is_int($after[2]), 422, 'Invalid tag cursor.');
-            $query->where(fn ($q) => $q->where('t.normalized_name', '>', $after[0])->orWhere(fn ($q) => $q->where('t.normalized_name', $after[0])->where('t.id', '>', $after[1]))->orWhere(fn ($q) => $q->where('t.normalized_name', $after[0])->where('t.id', $after[1])->where('e.id', '>', $after[2])));
+            abort_unless(count($after) === ($managed === null ? 3 : 2)
+                && is_string($after[0] ?? null) && is_int($after[1] ?? null)
+                && ($managed !== null || is_int($after[2] ?? null)), 422, 'Invalid tag cursor.');
+            $query->where(function ($q) use ($after, $managed): void {
+                $q->where('t.normalized_name', '>', $after[0])
+                    ->orWhere(fn ($q) => $q->where('t.normalized_name', $after[0])->where('t.id', '>', $after[1]));
+                if ($managed === null) {
+                    $q->orWhere(fn ($q) => $q->where('t.normalized_name', $after[0])->where('t.id', $after[1])->where('e.id', '>', $after[2]));
+                }
+            });
         }
-        // Page assignments, not an unbounded aggregate. The client deduplicates tag
-        // identities across pages; revoked source records must not reveal labels.
-        $rows = $query->orderBy('t.normalized_name')->orderBy('t.id')->orderBy('e.id')->limit($limit + 1)
-            ->get(['e.id', 'e.source_kind', 't.id as tag_id', 't.public_id', 't.name', 't.normalized_name']);
+        $query->orderBy('t.normalized_name')->orderBy('t.id');
+        $columns = ['t.id as tag_id', 't.public_id', 't.name', 't.normalized_name'];
+        if ($managed === null) {
+            $query->orderBy('e.id');
+            $columns = [...$columns, 'e.id', 'e.source_kind'];
+        }
+        $rows = $query->limit($limit + 1)->get($columns);
         $hasMore = $rows->count() > $limit;
         $rows = $rows->take($limit);
-        $visible = app(SourcePolicy::class)->visible($workspace, $principal, $rows->all());
+        $visible = $managed === null ? app(SourcePolicy::class)->visible($workspace, $principal, $rows->all()) : $rows;
         $items = [];
         foreach ($visible as $row) {
             $items[$row->public_id] = ['id' => $row->public_id, 'label' => $row->name];
         }
         $last = $rows->last();
 
-        return ['items' => array_values($items), 'nextCursor' => $hasMore && $last ? $encode([(string) $last->normalized_name, (int) $last->tag_id, (int) $last->id]) : null, 'hasMore' => $hasMore];
+        $next = $hasMore && $last !== null ? $encode([
+            (string) $last->normalized_name, (int) $last->tag_id, ...($managed === null ? [(int) $last->id] : []),
+        ]) : null;
+
+        return ['items' => array_values($items), 'nextCursor' => $next, 'hasMore' => $hasMore];
     }
 }

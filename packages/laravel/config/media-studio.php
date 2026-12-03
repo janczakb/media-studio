@@ -7,6 +7,7 @@ use UseFlex\MediaStudio\Identity\AttributeMemberProfileResolver;
 use UseFlex\MediaStudio\Video\FfmpegTrimProcessor;
 
 return [
+    'administration' => ['enabled' => false, 'host_gate' => null, 'worker_probes' => false, 'restore_evidence' => null, 'ai_limits' => [], 'ai_warning_percent' => 80, 'ai_prices' => [], 'storage_checks' => [], 'health_disks' => []],
     'edited_versions' => ['keep_history' => env('FMS_EDITS_KEEP_HISTORY', true)],
     'navigation' => ['verification_nodes' => 20000, 'verification_ms' => 2000, 'journal_days' => 7, 'publisher' => null],
     'encryption' => [
@@ -24,7 +25,12 @@ return [
     ],
     'auth' => ['enabled' => false, 'registration' => false, 'prefix' => 'studio/auth', 'home' => 'studio'],
     'mail' => ['mode' => 'inherit', 'mailer' => null, 'from' => ['address' => env('FMS_MAIL_FROM_ADDRESS'), 'name' => env('FMS_MAIL_FROM_NAME', 'Media Studio')], 'smtp' => ['host' => env('FMS_SMTP_HOST'), 'port' => (int) env('FMS_SMTP_PORT', 587), 'scheme' => env('FMS_SMTP_SCHEME', 'smtp'), 'username' => env('FMS_SMTP_USERNAME'), 'password' => env('FMS_SMTP_PASSWORD')]],
-    'appearance' => ['primary_color' => '#0866ff', 'logo_href' => null],
+    'appearance' => [
+        'primary_color' => '#0866ff',
+        'logo_href' => null,
+        // 12 or 24 overrides the locale's clock format throughout Studio.
+        'hour_cycle' => env('MEDIA_STUDIO_HOUR_CYCLE'),
+    ],
     'api' => ['enabled' => env('FMS_API_ENABLED', false), 'path' => 'media-studio/rest/v1', 'requests_per_minute' => 120, 'max_token_days' => 90, 'usage_cache_seconds' => 10],
     'mcp' => [
         'enabled' => false,
@@ -159,7 +165,7 @@ return [
         'editors' => ['guardian' => true, 'shield' => true],
     ],
     'sharing' => [
-        'client_reviews' => false,'enabled' => true, 'trusted_country_header' => null, 'max_items' => 120, 'max_links' => 1000, 'password_attempts' => 5, 'guest_upload_enabled' => false, 'guest_upload_max_kilobytes' => 25600, 'guest_upload_max_total_bytes' => 1073741824, 'guest_upload_max_files' => 1000],
+        'client_reviews' => false,'enabled' => true, 'trusted_country_header' => null, 'max_items' => 120, 'max_links' => 1000, 'password_attempts' => 5, 'guest_upload_enabled' => false, 'guest_upload_max_kilobytes' => 25600, 'guest_upload_max_total_bytes' => 1073741824, 'guest_upload_max_files' => 1000, 'guest_upload_max_folders' => 250],
     'delivery' => ['enabled' => false, 'edge_authorization_limit' => 6000, 'roles' => [], 'profiles' => [], 'disks' => [], 'workspaces' => [], 'presets' => [], 'resolver' => null, 'adapters' => []],
     'downloads' => ['max_archive_entries' => 10000, 'background_enabled' => false, 'background_disk' => 'local', 'background_max_entries' => 50000, 'background_ttl_hours' => 24, 'queue' => null, 'connection' => null],
     'activity' => ['enabled' => true],
@@ -251,7 +257,7 @@ return [
         'thumbnails' => ['enabled' => true, 'preset' => 'thumbnail-v1', 'edge' => 400, 'max_pixels' => 16000000, 'max_source_bytes' => 26214400],
         'preview' => ['enabled' => true, 'preset' => 'large-v1'],
         'native' => [
-            'image_execution' => 'queue', // queue or explicit reconcile --images command
+            'image_execution' => 'queue', // queue, command or inline
             'enabled' => true,
             'deduplicate' => true,
             'driver' => 'auto',
@@ -269,6 +275,9 @@ return [
         'model_renditions' => [],
         'video' => [
             'enabled' => false,
+            'execution' => 'queue', // queue or command
+            'connection' => null, // inherit processing.connection
+            'queue' => null, // inherit processing.queue
             'compress' => false,
             'poster' => true,
             'ffmpeg' => env('FLEX_MEDIA_STUDIO_FFMPEG'),

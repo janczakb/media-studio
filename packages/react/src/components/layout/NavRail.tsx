@@ -1,26 +1,28 @@
 import {useStudioLocalization} from '../../workspace-i18n';
 import {AssistantToggle} from '../../assistant/AssistantBoundary';
 import {Button, Tooltip} from '@heroui/react';
-import {ArtificialIntelligence03Icon, Plug01Icon, WorkIcon, ShapeCollectionIcon, Notification01Icon, Settings02Icon, AirdropIcon, UserRoundPlusIcon} from '@hugeicons/core-free-icons';
+import {ArtificialIntelligence03Icon, Plug01Icon, WorkIcon, ShapeCollectionIcon, Notification01Icon, Settings02Icon, AirdropIcon, UserRoundPlusIcon, Shield01Icon} from '@hugeicons/core-free-icons';
 import {HugeiconsIcon} from '@hugeicons/react';
 import {memo, type ReactElement} from 'react';
 import type {StudioNavigationItem} from './layout-config';
 
 export type NavigationSection = 'library' | 'workspaces';
 
-export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNavigate, view, onView, onSettings, canShare, canNotify, canMembers, canAi, canIntegrations, canSettings = true, logoUrl, logoLabel, logoHref, labels, portal}: {
+export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNavigate, view, onView, onSettings, canShare, canNotify, canMembers, canAi, canIntegrations, canAdministration, administrationLabel, canSettings = true, logoUrl, logoLabel, logoHref, labels, portal}: {
   unreadCount?:number;
   items?: StudioNavigationItem[] | undefined;
   section: NavigationSection;
   onNavigate: (section: NavigationSection) => void;
   view: string;
-  onView: (view: 'shares' | 'notifications' | 'members' | 'ai' | 'integrations') => void;
+  onView: (view: 'shares' | 'notifications' | 'members' | 'ai' | 'integrations' | 'administration') => void;
   onSettings: () => void;
   canShare: boolean;
   canMembers?: boolean;
   canAi?: boolean;
   canIntegrations?: boolean;
   canSettings?: boolean;
+  canAdministration?: boolean;
+  administrationLabel: string;
   canNotify: boolean;
   logoUrl: string;
   logoLabel: string;
@@ -46,13 +48,13 @@ export const NavRail = memo(function NavRail({unreadCount=0,section, items, onNa
     <ul className="fms-rail-list">
       {([
         {id: 'library', label: labels.library, icon: ShapeCollectionIcon},
-      ] as const).filter(item=>!items||items.includes(item.id)).map(item => <li key={item.id} className={section === item.id && view !== 'shares' && view !== 'notifications' && view !== 'members' && view !== 'ai' && view !== 'integrations' ? 'is-active' : undefined}>
+      ] as const).filter(item=>!items||items.includes(item.id)).map(item => <li key={item.id} className={section === item.id && view !== 'shares' && view !== 'notifications' && view !== 'members' && view !== 'ai' && view !== 'integrations' && view !== 'administration' ? 'is-active' : undefined}>
         {tip(item.label, <Button isIconOnly variant="ghost" className="fms-rail-control" aria-label={item.label}
-          aria-current={section === item.id && view !== 'shares' && view !== 'notifications' && view !== 'members' && view !== 'ai' && view !== 'integrations' ? 'page' : 'false'} onPress={() => onNavigate(item.id)}>
+          aria-current={section === item.id && view !== 'shares' && view !== 'notifications' && view !== 'members' && view !== 'ai' && view !== 'integrations' && view !== 'administration' ? 'page' : 'false'} onPress={() => onNavigate(item.id)}>
           <HugeiconsIcon icon={item.icon} size={24} strokeWidth={1.5}/>
         </Button>)}
       </li>)}
-      {([{id:'members',label:labels.members,icon:UserRoundPlusIcon,enabled:canMembers},{id:'shares',label:labels.shares,icon:AirdropIcon,enabled:canShare},{id:'ai',label:labels.ai,icon:ArtificialIntelligence03Icon,enabled:canAi},{id:'integrations',label:labels.integrations,icon:Plug01Icon,enabled:canIntegrations}] as const)
+      {([{id:'members',label:labels.members,icon:UserRoundPlusIcon,enabled:canMembers},{id:'shares',label:labels.shares,icon:AirdropIcon,enabled:canShare},{id:'ai',label:labels.ai,icon:ArtificialIntelligence03Icon,enabled:canAi},{id:'integrations',label:labels.integrations,icon:Plug01Icon,enabled:canIntegrations},{id:'administration',label:administrationLabel,icon:Shield01Icon,enabled:canAdministration}] as const)
         .filter(item=>item.enabled&&(!items||items.includes(item.id))).map(item=><li key={item.id} className={view===item.id?'is-active':undefined}>
           {tip(item.label,<Button isIconOnly variant="ghost" className="fms-rail-control" aria-label={item.label} aria-current={view===item.id?'page':'false'} onPress={()=>onView(item.id)}>
             <HugeiconsIcon icon={item.icon} size={24} strokeWidth={1.5}/>

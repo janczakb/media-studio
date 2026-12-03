@@ -1,5 +1,9 @@
-import type { Entry, StudioTransport } from '../contracts';
+import type { BrowseQuery, Entry, EntryPage, StudioTransport } from '../contracts';
 export type FolderSummary = Pick<Entry, 'id' | 'name' | 'hasChildFolders' | 'readOnly'>;
+type FolderPageResponse = Omit<EntryPage, 'items'> & {
+    items: (FolderSummary & Pick<Entry, 'kind'>)[];
+};
+type BrowseFolders = (workspace: string, query: BrowseQuery, cursor: string | null, signal: AbortSignal) => Promise<FolderPageResponse>;
 export type FolderTreeRow = {
     key: string;
     depth: number;
@@ -48,7 +52,7 @@ export declare class FolderTreeClient {
     private cachedPages;
     private concurrency;
     readonly scopeRoot: string | undefined;
-    constructor(workspace: string, browse: StudioTransport['browse'], options?: FolderTreeOptions);
+    constructor(workspace: string, browse: BrowseFolders, options?: FolderTreeOptions);
     subscribe: (listener: () => void) => () => void;
     getSnapshot: () => FolderTreeSnapshot;
     private branch;
@@ -93,3 +97,4 @@ export declare function createFolderTreeTransport(source: StudioTransport, optio
     transport: StudioTransport;
     destroy(): void;
 };
+export {};

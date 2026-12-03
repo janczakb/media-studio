@@ -35,13 +35,30 @@ final class SourcePolicy
         return array_values($items);
     }
 
+    /** @param list<string> $ids @return list<object> */
+    public function visibleEntriesById(object $workspace, Principal $principal, array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $rows = DB::table('fms_entries')->where('workspace_id', $workspace->id)
+            ->whereIn('public_id', $ids)->whereNull('trashed_at')->get();
+        $visible = array_column($this->visible($workspace, $principal, $rows), null, 'public_id');
+
+        return array_map(static function (string $id) use ($visible): object {
+            abort_unless(isset($visible[$id]), 404);
+
+            return $visible[$id];
+        }, $ids);
+    }
+
     public function readable(object $workspace, Principal $principal, object $entry): void
     {
         if (($entry->source_kind ?? 'managed') === 'disk') {
             abort_unless(app(DiskSourceAccess::class)->filterVisible($workspace, $principal, [$entry]) !== [], 404);
         }
         if (($entry->source_kind ?? 'managed') === 'spatie') {
-            app(SourceAccess::class)->assertReadable($workspace, $principal, (int) $entry->id);
+            abort_unless(app(SourceAccess::class)->filterVisible($workspace, $principal, [$entry]) !== [], 404);
         }
     }
 

@@ -36,7 +36,7 @@ final class UploadAsset
         AcceptedFiles::assertAllowed($workspace, $name, $mime);
         $sha = hash_file('sha256', $file->getPathname());
         abort_unless(is_string($sha) && ($copySource === null || hash_equals($copySource->sha256, $sha)), 409, 'The source changed during copying.');
-        $fingerprint = hash('sha256', json_encode([$principal->type, $principal->id, $parentId, $name, $sha, $mime, ...($owner === null ? [] : [$owner::class, $owner->getKey()]), ...($imported === null ? [] : [$imported->fingerprint()]), ...($generateRenditions ? [] : ['skip-renditions']), ...($replacement === null ? [] : ['replacement', $replacement->entryId, $replacement->revision]), ...($copySource === null ? [] : ['copy', $copySource->versionId])], JSON_THROW_ON_ERROR));
+        $fingerprint = hash('sha256', json_encode([$principal->type, $principal->id, $parentId, $name, $sha, $mime, ...($owner === null ? [] : [$owner::class, $owner->getKey()]), ...($imported === null ? [] : [$imported->fingerprint()]), ...($generateRenditions ? [] : ['skip-renditions']), ...($replacement === null ? [] : ['replacement', $replacement->entryId, $replacement->revision]), ...($copySource?->versionInFingerprint ? ['copy', $copySource->versionId] : [])], JSON_THROW_ON_ERROR));
         $keyHash = hash('sha256', $key);
         $root = trim((string) $workspace->storage_root, '/');
         abort_unless(preg_match('~\A[a-zA-Z0-9][a-zA-Z0-9/_-]*\z~', $root), 500, 'Invalid managed storage root.');
@@ -136,6 +136,7 @@ final class UploadAsset
                     $beforePublish();
                 }
                 $currentVersion = $replacement?->resolve($current);
+                app(\UseFlex\MediaStudio\Administration\WorkspaceCapacity::class)->assertCanPublish($current, $size - (int) ($currentVersion->size_bytes ?? 0));
                 $entryId = $currentVersion?->entry_id ?? DB::table('fms_entries')->insertGetId([
                     'public_id' => (string) Str::ulid(), 'workspace_id' => $workspace->id,
                     'parent_id' => $parentId, 'parent_scope' => $parentId ?? 0,

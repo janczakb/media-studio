@@ -9,7 +9,7 @@ use UseFlex\MediaStudio\Identity\Principal;
 
 final class GovernanceAudit
 {
-    public const EVENTS = ['member.added', 'member.role_changed', 'member.removed', 'review.decided', 'review.published', 'asset.rights_changed', 'portal.updated', 'group.saved', 'group.deleted', 'template.applied', 'invitation.issued', 'invitation.revoked', 'invitation.accepted'];
+    public const EVENTS = ['access.revoked', 'workspace.capacity_updated', 'rendition.requeued', 'rendition.batch_started', 'extraction.requeued', 'member.added', 'member.role_changed', 'member.removed', 'review.decided', 'review.published', 'asset.rights_changed', 'portal.updated', 'group.saved', 'group.deleted', 'template.applied', 'invitation.issued', 'invitation.revoked', 'invitation.accepted'];
 
     public function record(object $workspace, Principal $actor, string $operation, string $subjectType, string $subjectId, array $changes): void
     {

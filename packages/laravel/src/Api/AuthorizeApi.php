@@ -34,13 +34,14 @@ final class AuthorizeApi
             $principal = new Principal($token->principal_type, $token->principal_id);
             $actor = app(StudioPermissions::class)->actor($principal);
             $request->setUserResolver(static fn () => $actor);
-            abort_unless(app(WorkspaceAccess::class)->tenant($principal)?->key() === $token->tenant_key, 404);
             $workspace = $request->route('workspace');
             abort_unless($workspace === $token->workspace_public_id, 404);
-            $w = app(WorkspaceAccess::class)->resolve($principal, $workspace);
-            abort_unless((int) $w->id === (int) $token->workspace_id, 404);
+            $access = app(WorkspaceAccess::class);
+            $w = $access->resolve($principal, $workspace);
+            abort_unless((int) $w->id === (int) $token->workspace_id && $w->tenant_key === $token->tenant_key, 404);
             app(StudioPermissions::class)->authorize($actor, 'api.use', $w);
             abort_if(! $token->can_write && ! in_array($request->method(), ['GET', 'HEAD'], true), 403, 'This token is read-only.');
+            $access->rememberRead($principal, $w);
             $request->attributes->set('fms.api-token', $token);
             $request->attributes->set('fms.api-base', ApiTokens::prefix());
             $response = $next($request);

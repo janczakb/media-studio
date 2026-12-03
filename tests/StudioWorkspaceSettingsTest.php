@@ -14,6 +14,22 @@ use UseFlex\MediaStudio\Library\FileCategories;
 
 final class StudioWorkspaceSettingsTest extends TestCase
 {
+    public function test_clock_format_is_available_in_the_library_and_workspace_scoped_picker(): void
+    {
+        $workspace = $this->workspace();
+
+        foreach ([null, '12', 24, 'unexpected'] as $value) {
+            config()->set('media-studio.appearance.hour_cycle', $value);
+            $expected = match ($value) {
+                '12' => 12,
+                24 => 24,
+                default => null,
+            };
+            $this->getJson('/media-studio/api/v1/workspaces')->assertOk()->assertJsonPath('items.0.hourCycle', $expected);
+            $this->getJson('/media-studio/api/v1/workspaces/'.$workspace)->assertOk()->assertJsonPath('hourCycle', $expected);
+        }
+    }
+
     public function test_client_folder_templates_are_idempotent_and_do_not_overwrite_existing_files(): void
     {
         $workspace = $this->workspace();

@@ -32,8 +32,10 @@ final class ApiTokens
             app(StudioPermissions::class)->authorize($actor, 'api.use', $w);
             app(StudioPermissions::class)->authorize($actor, 'api.manage', $w);
             $query = DB::table('fms_api_tokens')->where('workspace_id', $w->id)->where('principal_key', $principal->key());
-            abort_if((clone $query)->count() >= 100, 409, 'Token history is full. Contact your administrator.');
-            abort_if((clone $query)->whereNull('revoked_at')->where('expires_at', '>', now())->count() >= 20, 409, 'Revoke an active token before creating another.');
+            $limits = $query->selectRaw('COUNT(*) AS total,
+                COUNT(CASE WHEN revoked_at IS NULL AND expires_at > ? THEN 1 END) AS active', [now()])->first();
+            abort_if((int) $limits->total >= 100, 409, 'Token history is full. Contact your administrator.');
+            abort_if((int) $limits->active >= 20, 409, 'Revoke an active token before creating another.');
             $secret = bin2hex(random_bytes(32));
             $id = (string) Str::ulid();
             $row = ['public_id' => $id, 'workspace_id' => $w->id, 'principal_key' => $principal->key(),

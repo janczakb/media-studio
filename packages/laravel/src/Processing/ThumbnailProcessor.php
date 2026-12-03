@@ -6,6 +6,8 @@ namespace UseFlex\MediaStudio\Processing;
 
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
+use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -16,6 +18,7 @@ use UseFlex\MediaCore\Images\ImageGeometry;
 use UseFlex\MediaCore\Images\ImagePreset;
 use UseFlex\MediaCore\Images\ImagickImageRenderer;
 use UseFlex\MediaCore\Storage\StreamObjectStore;
+use UseFlex\MediaCore\Storage\VerifiedStreamCopy;
 use UseFlex\MediaCore\Video\VideoRenderer;
 use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
@@ -28,15 +31,13 @@ use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Renditions\ImagePresets;
 use UseFlex\MediaStudio\Renditions\Renditions;
-use UseFlex\MediaStudio\Renditions\VideoRecipes;
 use UseFlex\MediaStudio\Storage\LaravelObjectStore;
 
 final class ThumbnailProcessor
 {
     public function supports(object $entry): bool
     {
-        return $entry->media_type === 'image' && in_array($entry->mime_type, ['image/jpeg', 'image/png', 'image/webp', 'image/avif'], true)
-            && ($entry->size_bytes ?? 0) <= config('media-studio.processing.thumbnails.max_source_bytes', 26214400);
+        return RenditionPlanner::supportsImage($entry);
     }
 
     public function schedule(object $workspace, object $entry, Principal $principal, ?Model $owner = null, ?string $replace = null, ?string $inlineImagePreset = null): int
@@ -47,75 +48,76 @@ final class ThumbnailProcessor
         if (($entry->source_kind ?? 'managed') === 'disk') {
             app(RenditionSource::class)->authorize($workspace, $principal, $entry);
         }
-        $enabled = config('media-studio.processing.native.enabled', true);
-        if (is_string($enabled) && class_exists($enabled)) {
-            $enabled = app($enabled);
-        }
-        if (is_callable($enabled)) {
-            $enabled = $enabled($workspace, $entry, $principal);
-        }
         if ($replace === null && $entry->media_type === 'audio') {
             app(AudioWaveforms::class)->schedule($workspace, $entry, $principal);
         }
-        $recipes = [];
-        $documentRecipe = app(DocumentThumbnails::class)->recipe($entry, $owner === null ? null : $owner::class);
-        if ($documentRecipe !== null) {
-            $recipes[config('media-studio.processing.thumbnails.preset', 'thumbnail-v1')] = $documentRecipe;
-        } elseif ($entry->media_type === 'video' && VideoRenderer::supports($entry->mime_type)) {
-            $recipes = VideoRecipes::recipes();
-        } elseif ($enabled === true && $this->supports($entry)) {
-            $model = $owner === null
-                ? DB::table('fms_asset_versions')->where('id', $entry->current_version_id)->value('rendition_model')
-                : $owner::class;
-            foreach (ImagePresets::forModel($model) as $preset) {
-                if (($preset->name === config('media-studio.processing.thumbnails.preset', 'thumbnail-v1') && ! config('media-studio.processing.thumbnails.enabled', true))
-                    || ($preset->name === config('media-studio.processing.preview.preset', 'large-v1') && ! config('media-studio.processing.preview.enabled', true))) {
-                    continue;
+        $recipes = app(RenditionPlanner::class)->recipes($workspace, $entry, $principal, $owner);
+        if ($recipes === []) {
+            return 0;
+        }
+        $inserted = DB::transaction(function () use ($workspace, $entry, $principal, $replace, $recipes): int {
+            $current = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', $entry->id)
+                ->where('current_version_id', $entry->current_version_id)->whereNull('trashed_at')->whereNull('purging_at')
+                ->lockForUpdate()->first(['id']);
+            if ($current === null) {
+                return 0;
+            }
+            $existing = DB::table('fms_renditions')->where('version_id', $entry->current_version_id)
+                ->whereIn('preset', array_keys($recipes))->orderBy('id')->lockForUpdate()->get(['id', 'preset', 'state', 'owned'])->keyBy('preset');
+            $now = now();
+            $principalValues = ['principal_type' => $principal->type, 'principal_id' => $principal->id];
+            $new = [];
+            $replaced = 0;
+            foreach ($recipes as $name => $recipe) {
+                ksort($recipe);
+                $encoded = json_encode($recipe, JSON_THROW_ON_ERROR);
+                $row = $existing->get($name);
+                if ($row === null) {
+                    $new[] = [
+                        'entry_id' => $entry->id, 'version_id' => $entry->current_version_id,
+                        'preset' => $name, 'recipe' => $encoded, 'recipe_hash' => hash('sha256', $encoded),
+                        ...$principalValues, 'state' => 'queued', 'owned' => true, 'created_at' => $now, 'updated_at' => $now,
+                    ];
+                } elseif ($replace !== null && $row->owned && in_array($row->state, ['ready', 'failed', 'blocked'], true)) {
+                    $replaced += DB::table('fms_renditions')->where('id', $row->id)->update([
+                        'replacement_recipe' => $encoded, 'replacement_retention' => $replace, ...$principalValues,
+                        'state' => 'queued', 'failure_code' => null, 'attempts' => 0, 'dispatch_attempts' => 0,
+                        'last_dispatched_at' => null, 'lease_token' => null, 'lease_expires_at' => null, 'updated_at' => $now,
+                    ]);
                 }
-                $recipes[$preset->name] = $preset->recipe;
             }
-        }
-        $inserted = 0;
-        foreach ($recipes as $name => $recipe) {
-            ksort($recipe);
-            $encoded = json_encode($recipe, JSON_THROW_ON_ERROR);
-            $new = DB::table('fms_renditions')->insertOrIgnore([
-                'entry_id' => $entry->id, 'version_id' => $entry->current_version_id,
-                'preset' => $name, 'recipe' => $encoded, 'recipe_hash' => hash('sha256', $encoded),
-                'principal_type' => $principal->type, 'principal_id' => $principal->id,
-                'state' => 'queued', 'owned' => true, 'created_at' => now(), 'updated_at' => now(),
-            ]);
-            if ($new !== 0) {
-                app(Renditions::class)->project($entry->id, $entry->current_version_id, $name, 'queued');
-                $inserted++;
-
-                continue;
-            }
-            if ($replace === null) {
-                continue;
+            if ($new !== []) {
+                DB::table('fms_renditions')->insert($new);
+                $projection = app(Renditions::class);
+                foreach ($new as $row) {
+                    $projection->project($entry->id, $entry->current_version_id, $row['preset'], 'queued');
+                }
             }
 
-            $inserted += DB::table('fms_renditions')->where('version_id', $entry->current_version_id)
-                ->where('preset', $name)->where('owned', true)
-                ->whereIn('state', ['ready', 'failed', 'blocked'])
-                ->update([
-                    'replacement_recipe' => $encoded, 'replacement_retention' => $replace,
-                    'principal_type' => $principal->type, 'principal_id' => $principal->id,
-                    'state' => 'queued', 'failure_code' => null, 'attempts' => 0, 'dispatch_attempts' => 0,
-                    'last_dispatched_at' => null, 'lease_token' => null, 'lease_expires_at' => null, 'updated_at' => now(),
-                ]);
+            return count($new) + $replaced;
+        }, 3);
+        $dispatch = false;
+        foreach ($recipes as $recipe) {
+            if (RenditionExecution::forRecipe($recipe)->canDispatch()) {
+                $dispatch = true;
+                break;
+            }
         }
-        if ($inserted > 0) {
-            DB::afterCommit(function () use ($workspace, $entry, $principal, $inlineImagePreset, $recipes): void {
+        $prewarm = $inlineImagePreset !== null && isset($recipes[$inlineImagePreset]) && $entry->media_type === 'image'
+            && RenditionExecution::forRecipe($recipes[$inlineImagePreset])->mode !== 'inline';
+        if ($inserted > 0 && ($dispatch || $prewarm)) {
+            DB::afterCommit(function () use ($workspace, $entry, $principal, $inlineImagePreset, $dispatch, $prewarm): void {
                 $tenant = TenantIdentity::fromWorkspace($workspace);
-                if ($inlineImagePreset !== null && isset($recipes[$inlineImagePreset]) && $entry->media_type === 'image') {
+                if ($prewarm) {
                     try {
                         $this->execute($workspace->public_id, $entry->current_version_id, $principal, $tenant, onlyPreset: $inlineImagePreset);
                     } catch (Throwable $error) {
                         report($error);
                     }
                 }
-                $this->dispatch($workspace->public_id, $entry->current_version_id, $principal, $tenant);
+                if ($dispatch) {
+                    $this->dispatch($workspace->public_id, $entry->current_version_id, $principal, $tenant);
+                }
             });
         }
 
@@ -124,72 +126,97 @@ final class ThumbnailProcessor
 
     public function dispatch(string $workspaceId, string $versionId, Principal $principal, ?TenantIdentity $tenant = null): bool
     {
-        $document = DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true)->whereNotNull('recipe')->first(['recipe', 'replacement_recipe']);
-        $profile = $document ? json_decode($document->replacement_recipe ?? $document->recipe, true, 16, JSON_THROW_ON_ERROR) : [];
-        if (isset($profile['document_generator'])) {
-            if (! config('media-studio.processing.document_thumbnails.enabled', false)) {
-                return false;
+        $dispatchedAt = now();
+        $cooldown = $dispatchedAt->copy()->subSeconds(max(30, (int) config('media-studio.processing.native.dispatch_retry_seconds', 600)));
+        $work = RenditionWork::eligible(RenditionWork::forPrincipal(
+            DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true),
+            $principal,
+        ), $dispatchedAt);
+        $candidates = (clone $work)->orderBy('id')->get(['id', 'recipe', 'replacement_recipe']);
+        $groups = [];
+        foreach ($candidates as $row) {
+            $route = $this->executionFor($row);
+            if ($route->canDispatch()) {
+                $groups[$route->key()]['route'] = $route;
+                $groups[$route->key()]['ids'][] = $row->id;
             }
-            $mode = $profile['document_execution'];
-            if ($mode === 'command') {
-                return false;
-            }
-            if ($mode === 'inline') {
+        }
+        $dispatched = false;
+        foreach ($groups as ['route' => $route, 'ids' => $ids]) {
+            if ($route->mode === 'inline') {
                 try {
-                    $this->execute($workspaceId, $versionId, $principal, $tenant);
+                    $this->execute($workspaceId, $versionId, $principal, $tenant, execution: $route);
+                    $dispatched = true;
                 } catch (Throwable $error) {
                     report($error);
                 }
 
-                return true;
+                continue;
             }
-            $connection = config('media-studio.processing.document_thumbnails.connection') ?? config('queue.default');
-            if (config('queue.connections.'.$connection.'.driver') === 'sync') {
-                return false;
-            }
+
+            $routed = RenditionExecution::restrict((clone $work)->whereIntegerInRaw('id', $ids), [$route]);
+            $dispatched = $this->dispatchQueued($routed, $route, $workspaceId, $versionId, $principal, $tenant,
+                $dispatchedAt, $cooldown) || $dispatched;
         }
-        if (! isset($profile['document_generator']) && config('media-studio.processing.native.image_execution', 'queue') === 'command'
-            && str_starts_with((string) DB::table('fms_asset_versions')->where('id', $versionId)->value('mime_type'), 'image/')) {
-            return false;
-        }
-        $job = new GenerateThumbnail($workspaceId, $versionId, $principal->type, $principal->id, $tenant?->type, $tenant?->id);
-        $job->onQueue(isset($profile['document_generator']) ? config('media-studio.processing.document_thumbnails.queue', 'document-thumbnails') : config('media-studio.processing.queue', 'default'));
-        if (isset($profile['document_generator'])) {
-            $job->onConnection($connection);
-        }
-        if (! isset($profile['document_generator']) && ($connection = config('media-studio.processing.connection'))) {
-            $job->onConnection($connection);
-        }
-        $cooldown = now()->subSeconds(max(30, (int) config('media-studio.processing.native.dispatch_retry_seconds', 600)));
-        $claimed = DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true)
-            ->where('dispatch_attempts', '<', 12)
-            ->where('attempts', '<', max(1, (int) config('media-studio.processing.native.max_attempts', 3)))
+
+        return $dispatched;
+    }
+
+    private function dispatchQueued(
+        Builder $routed,
+        RenditionExecution $route,
+        string $workspaceId,
+        string $versionId,
+        Principal $principal,
+        ?TenantIdentity $tenant,
+        DateTimeInterface $dispatchedAt,
+        DateTimeInterface $cooldown,
+    ): bool {
+        $claimed = $routed->where('dispatch_attempts', '<', RenditionWork::DISPATCH_LIMIT)
             ->where(fn ($q) => $q->whereNull('last_dispatched_at')->orWhere('last_dispatched_at', '<=', $cooldown))
-            ->where(fn ($q) => $q->whereIn('state', ['queued', 'failed'])->orWhere(fn ($q) => $q->where('state', 'processing')->where('lease_expires_at', '<=', now())))
-            ->update(['last_dispatched_at' => now(), 'dispatch_attempts' => DB::raw('dispatch_attempts + 1'), 'updated_at' => now()]);
+            ->update(['last_dispatched_at' => $dispatchedAt, 'dispatch_attempts' => DB::raw('dispatch_attempts + 1'), 'updated_at' => $dispatchedAt]);
         if ($claimed === 0) {
             return false;
         }
+        $job = new GenerateThumbnail($workspaceId, $versionId, $principal->type, $principal->id, $tenant?->type, $tenant?->id, $route->family);
+        $job->onQueue($route->queue())->onConnection($route->connection());
         try {
             app(Dispatcher::class)->dispatch($job);
 
             return true;
         } catch (Throwable $error) {
-            $rows = DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true)->where('state', 'queued')->get();
-            foreach ($rows as $row) {
-                DB::table('fms_renditions')->where('id', $row->id)->where('state', 'queued')
-                    ->update(['state' => 'failed', 'failure_code' => 'dispatch_failed', 'updated_at' => now()]);
-                if ($row->object_key === null) {
-                    app(Renditions::class)->project($row->entry_id, $versionId, $row->preset, 'failed');
+            DB::transaction(function () use ($workspaceId, $versionId, $dispatchedAt, $principal, $route): void {
+                $workspace = DB::table('fms_workspaces')->where('public_id', $workspaceId)->lockForUpdate()->first(['id']);
+                if ($workspace === null) {
+                    return;
                 }
-            }
+                $queued = RenditionWork::forPrincipal(DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true)
+                    ->where('state', 'queued')->where('last_dispatched_at', $dispatchedAt), $principal);
+                RenditionExecution::restrict($queued, [$route]);
+                foreach ((clone $queued)->orderBy('id')->lockForUpdate()->get() as $row) {
+                    (clone $queued)->where('id', $row->id)
+                        ->update(['state' => 'failed', 'failure_code' => 'dispatch_failed', 'updated_at' => now()]);
+                    if ($row->object_key === null) {
+                        app(Renditions::class)->project($row->entry_id, $versionId, $row->preset, 'failed');
+                    }
+                }
+            }, 3);
             report($error);
 
             return false;
         }
     }
 
-    public function execute(string $workspaceId, string $versionId, Principal $principal, ?TenantIdentity $tenant = null, ?string $onlyPreset = null): void
+    public function execute(
+        string $workspaceId,
+        string $versionId,
+        Principal $principal,
+        ?TenantIdentity $tenant = null,
+        ?string $onlyPreset = null,
+        bool $throwPermanentFailures = true,
+        ?RenditionExecution $execution = null,
+        bool $fromQueue = false,
+    ): void
     {
         $workspace = app(WorkspaceAccess::class)->resolveForWorker($principal, $workspaceId, $tenant, write: true, operation: 'files.process');
         $version = DB::table('fms_asset_versions as v')->join('fms_entries as e', 'e.id', '=', 'v.entry_id')
@@ -198,23 +225,31 @@ final class ThumbnailProcessor
         if ($version === null) {
             return;
         }
-        if ($version->source_kind === 'disk') {
-            app(RenditionSource::class)->verify($workspace, $principal, $version);
-        } else {
-            app(SourcePolicy::class)->managed($version);
-        }
-        if (! config('media-studio.processing.document_thumbnails.enabled', false) && ! str_starts_with($version->mime_type, 'image/') && ! VideoRenderer::supports($version->mime_type)) {
-            return;
-        }
-        $pending = DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true)
+        $routes = $execution === null ? RenditionExecution::available() : [$execution];
+        $routes = array_values(array_filter($routes, fn (RenditionExecution $route) => $route->enabled()
+            && (! $fromQueue || ($route->mode === 'queue' && $route->canDispatch()))));
+        $pendingQuery = RenditionExecution::restrict(RenditionWork::eligible(RenditionWork::forPrincipal(
+            DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true),
+            $principal,
+        ), now()), $routes)
             ->when($onlyPreset !== null, fn ($query) => $query->where('preset', $onlyPreset))
-            ->where('attempts', '<', max(1, (int) config('media-studio.processing.native.max_attempts', 3)))
-            ->where(fn ($q) => $q->whereIn('state', ['queued', 'failed'])->orWhere(fn ($q) => $q->where('state', 'processing')->where('lease_expires_at', '<=', now())))
-            ->orderBy('id')->limit(16)->get();
+            ->orderBy('id')->limit(16);
+        if (count($routes) === 1) {
+            $execution = $routes[0];
+            $pending = $pendingQuery->pluck('id');
+        } else {
+            // Legacy jobs may lack a route. Never decode unrelated families as one batch.
+            $pendingRows = $pendingQuery->get(['id', 'recipe', 'replacement_recipe']);
+            if ($pendingRows->isEmpty()) {
+                return;
+            }
+            $execution = $this->executionFor($pendingRows->first());
+            $pending = $pendingRows->filter(fn (object $row) => $this->executionFor($row)->key() === $execution->key())->pluck('id');
+        }
         if ($pending->isEmpty()) {
             return;
         }
-        $claimedRows = DB::transaction(function () use ($pending, $principal, $workspaceId, $tenant, $versionId, $version): array {
+        $claimedRows = DB::transaction(function () use ($pending, $principal, $workspaceId, $tenant, $versionId, $version, $execution): array {
             $workspace = app(WorkspaceAccess::class)->resolveForWorker($principal, $workspaceId, $tenant, write: true, lock: true, operation: 'files.process');
             $current = DB::table('fms_entries')->where('id', $version->entry_id)->where('workspace_id', $workspace->id)
                 ->where('current_version_id', $versionId)->whereNull('trashed_at')->lockForUpdate()->first();
@@ -222,25 +257,22 @@ final class ThumbnailProcessor
                 return [];
             }
             app(RenditionSource::class)->authorize($workspace, $principal, $current);
-            $claimedRows = [];
-            // Re-read snapshots under the workspace lock. A replacement may have
-            // been scheduled since the first pending query.
-            $rows = DB::table('fms_renditions')->whereIn('id', $pending->pluck('id'))->orderBy('id')->get();
-            foreach ($rows as $row) {
-                $token = bin2hex(random_bytes(16));
-                $claimed = DB::table('fms_renditions')->where('id', $row->id)->where('owned', true)->where('attempts', $row->attempts)
-                    ->where('attempts', '<', max(1, (int) config('media-studio.processing.native.max_attempts', 3)))
-                    ->where(fn ($q) => $q->whereIn('state', ['queued', 'failed'])
-                        ->orWhere(fn ($q) => $q->where('state', 'processing')->where('lease_expires_at', '<=', now())))
-                    ->update(['state' => 'processing', 'lease_token' => $token, 'lease_expires_at' => now()->addMinutes(5),
-                        'attempts' => $row->attempts + 1, 'failure_code' => null, 'updated_at' => now()]);
-                if ($claimed === 1) {
-                    $row->lease_token = $token;
-                    $claimedRows[] = $row;
-                }
-            }
+            // Workspace writers serialize here. Claim the eligible rows with one
+            // update, then read the exact recipes claimed by this worker.
+            $token = bin2hex(random_bytes(16));
+            $now = now();
+            $rows = RenditionWork::eligible(RenditionWork::forPrincipal(
+                DB::table('fms_renditions')->whereIntegerInRaw('id', $pending)->where('owned', true),
+                $principal,
+            ), $now);
+            RenditionExecution::restrict($rows, [$execution]);
+            $claimed = $rows->update([
+                'state' => 'processing', 'lease_token' => $token, 'lease_expires_at' => $now->copy()->addMinutes(5),
+                'attempts' => DB::raw('attempts + 1'), 'failure_code' => null, 'updated_at' => $now,
+            ]);
 
-            return $claimedRows;
+            return $claimed === 0 ? [] : DB::table('fms_renditions')
+                ->whereIntegerInRaw('id', $pending)->where('lease_token', $token)->orderBy('id')->get()->all();
         }, 3);
         if ($claimedRows === []) {
             return;
@@ -248,35 +280,29 @@ final class ThumbnailProcessor
         $input = null;
         $image = null;
         $sourceError = null;
-        $isVideo = VideoRenderer::supports($version->mime_type);
-        $documentRaster = null;
-        $generator = null;
-        $documentProfile = json_decode($claimedRows[0]->replacement_recipe ?? $claimedRows[0]->recipe ?? '{}', true, 16, JSON_THROW_ON_ERROR);
-        $isDocument = isset($documentProfile['document_generator']);
+        $isVideo = $execution->family === 'video';
+        $isDocument = $execution->family === 'document';
         $renderer = null;
         $sourceDimensions = [];
         try {
-            $input = $this->readSource($version, $isVideo, $isDocument ? $documentProfile['max_source_bytes'] : null);
-            $path = stream_get_meta_data($input)['uri'];
+            if ($isDocument && ! config('media-studio.processing.document_thumbnails.enabled', false)) {
+                throw new RuntimeException('document_thumbnails_disabled');
+            }
+            if ($version->source_kind === 'disk') {
+                app(RenditionSource::class)->verify($workspace, $principal, $version);
+            }
+            $documentLimit = null;
             if ($isDocument) {
-                if (! config('media-studio.processing.document_thumbnails.enabled', false)) {
-                    throw new RuntimeException('document_thumbnails_disabled');
+                foreach ($claimedRows as $row) {
+                    $recipe = json_decode($row->replacement_recipe ?? $row->recipe ?? '{}', true);
+                    $documentLimit = max($documentLimit ?? 0, min(268435456, (int) ($recipe['max_source_bytes'] ?? 0)));
                 }
-                $generator = app($documentProfile['document_generator']);
-                if (! $generator instanceof ThumbnailGenerator) {
-                    throw new RuntimeException('document_renderer_unavailable');
-                }
-                if (! $generator instanceof EncodedThumbnailGenerator) {
-                    $documentRaster = $generator->rasterize($path, $documentProfile);
-                    if (! is_resource($documentRaster) || fstat($documentRaster)['size'] > $documentProfile['max_raster_bytes']) {
-                        throw new RuntimeException('document_output_too_large');
-                    }
-                    $renderer = $this->autoRenderer('image/png', $claimedRows);
-                    $image = $renderer->open(stream_get_meta_data($documentRaster)['uri'], 16777216);
-                }
-            } elseif ($isVideo) {
+            }
+            $input = $this->readSource($version, $isVideo, $documentLimit);
+            $path = stream_get_meta_data($input)['uri'];
+            if ($isVideo) {
                 $renderer = app(VideoRenderer::class);
-            } else {
+            } elseif (! $isDocument) {
                 $renderer = match (config('media-studio.processing.native.driver', 'auto')) {
                     'auto' => $this->autoRenderer($version->mime_type, $claimedRows),
                     'gd' => app(GdImageRenderer::class),
@@ -292,15 +318,31 @@ final class ThumbnailProcessor
             $sourceError = $error;
         }
         $lastError = null;
-        // Largest requested bounds first; ties prefer the highest configured quality.
-        // Only metadata is cached, never encoded buffers or decoded extra images.
-        if (! $isVideo && ! $isDocument && config('media-studio.processing.native.deduplicate', true)) {
-            usort($claimedRows, function ($a, $b): int {
-                $a = json_decode($a->replacement_recipe ?? $a->recipe ?? '{}', true);
-                $b = json_decode($b->replacement_recipe ?? $b->recipe ?? '{}', true);
-
-                return [max($b['width'] ?? 0, $b['height'] ?? 0), $b['quality'] ?? 0] <=> [max($a['width'] ?? 0, $a['height'] ?? 0), $a['quality'] ?? 0];
-            });
+        $reuseKeys = [];
+        if ($sourceError === null && ! $isVideo && ! $isDocument) {
+            $thumbnailPreset = config('media-studio.processing.thumbnails.preset', 'thumbnail-v1');
+            $deduplicate = config('media-studio.processing.native.deduplicate', true);
+            $sizes = [];
+            $thumbnailKey = null;
+            foreach ($claimedRows as $row) {
+                try {
+                    $recipe = $this->recipe($row);
+                    $sizes[$row->id] = [$recipe['quality'], max($recipe['width'], $recipe['height'])];
+                    if ($deduplicate && ($recipe['deduplicate'] ?? true)) {
+                        $reuseKeys[$row->id] = $this->imageReuseKey($row->preset, $recipe, $sourceDimensions, $workspace, $version);
+                        if ($row->preset === $thumbnailPreset) {
+                            $thumbnailKey = $reuseKeys[$row->id];
+                        }
+                    }
+                } catch (Throwable) {
+                    // Report invalid recipes through the leased row's failure path.
+                }
+            }
+            $priority = static fn (object $row): array => [
+                $row->preset === $thumbnailPreset || ($thumbnailKey !== null && ($reuseKeys[$row->id] ?? null) === $thumbnailKey),
+                ...($sizes[$row->id] ?? [0, 0]),
+            ];
+            usort($claimedRows, static fn (object $a, object $b): int => $priority($b) <=> $priority($a));
         }
         $encodedVariants = [];
         try {
@@ -312,23 +354,15 @@ final class ThumbnailProcessor
                 $disk = null;
                 $key = trim($workspace->storage_root, '/').'/'.$workspace->public_id.'/renditions/'.$versionId.'/'.$token.'/'.$row->preset;
                 $published = false;
+                $stagedId = null;
                 try {
                     if ($sourceError !== null) {
                         throw $sourceError;
                     }
-                    $encodedRecipe = $row->replacement_recipe ?? $row->recipe;
-                    $recipe = $encodedRecipe === null ? ImagePresets::configured()[$row->preset]->recipe : json_decode($encodedRecipe, true, 8, JSON_THROW_ON_ERROR);
-                    $diskName = $recipe['disk'] ?? ($version->source_kind === 'disk' ? $workspace->disk : $version->disk);
+                    $recipe = $this->recipe($row);
+                    $diskName = $this->destinationDisk($recipe, $workspace, $version);
                     $disk = Storage::disk($diskName);
-                    $reuseKey = null;
-                    if (! $isVideo && ! $isDocument && config('media-studio.processing.native.deduplicate', true) && ($recipe['deduplicate'] ?? true)) {
-                        $preset = new ImagePreset($row->preset, $recipe);
-                        $geometry = ImageGeometry::forPreset($sourceDimensions['width'], $sourceDimensions['height'], $preset);
-                        $settings = $recipe;
-                        unset($settings['width'], $settings['height'], $settings['quality'], $settings['deduplicate']);
-                        ksort($settings);
-                        $reuseKey = hash('sha256', json_encode([$geometry, $settings, $diskName], JSON_THROW_ON_ERROR));
-                    }
+                    $reuseKey = $reuseKeys[$row->id] ?? null;
                     $shared = $reuseKey === null ? null : ($encodedVariants[$reuseKey] ?? null);
                     $effectiveQuality = $recipe['quality'] ?? 0;
                     if ($shared !== null && $shared['quality'] >= $recipe['quality']) {
@@ -339,45 +373,47 @@ final class ThumbnailProcessor
                         $size = $shared['size'];
                         $sha = $shared['sha'];
                     } else {
-                        $output = $generator instanceof EncodedThumbnailGenerator
-                            ? $generator->rasterize($path, $recipe)
-                            : tmpfile();
-                        if (! is_resource($output)) {
-                            throw new RuntimeException('encoding_failed');
-                        }
-                        if ($generator instanceof EncodedThumbnailGenerator) {
-                            $info = @getimagesize(stream_get_meta_data($output)['uri']);
-                            if ($info === false || $info[0] < 1 || $info[1] < 1
-                                || $info[0] > $recipe['width'] || $info[1] > $recipe['height']) {
-                                throw new RuntimeException('encoded_image_invalid');
+                        if ($isDocument) {
+                            if ((int) $version->size_bytes > $recipe['max_source_bytes']) {
+                                throw new RuntimeException('source_too_large');
                             }
-                            $dimensions = ['width' => $info[0], 'height' => $info[1]];
-                            $mime = (new ImagePreset($row->preset, DocumentThumbnails::imageRecipe($recipe)))->mime();
-                        } elseif ($renderer instanceof VideoRenderer) {
-                            $dimensions = $renderer->render($path, $version->mime_type, $recipe, $output);
-                            $mime = $recipe['mime'];
+                            [$output, $dimensions, $mime] = $this->renderDocument($path, $recipe, $row);
                         } else {
-                            $preset = new ImagePreset($row->preset, $isDocument ? DocumentThumbnails::imageRecipe($recipe) : $recipe);
-                            $dimensions = $renderer->render($image, $preset, $output);
-                            $mime = $preset->mime();
-                        }
-                        if (! $renderer instanceof VideoRenderer) {
-                            app(EncodedImageVerifier::class)->verify($output, $mime, $dimensions);
+                            $output = tmpfile();
+                            if (! is_resource($output)) {
+                                throw new RuntimeException('encoding_failed');
+                            }
+                            if ($renderer instanceof VideoRenderer) {
+                                $dimensions = $renderer->render($path, $version->mime_type, $recipe, $output);
+                                $mime = $recipe['mime'];
+                            } else {
+                                $preset = new ImagePreset($row->preset, $recipe);
+                                $dimensions = $renderer->render($image, $preset, $output);
+                                $mime = $preset->mime();
+                                app(EncodedImageVerifier::class)->verify($output, $mime, $dimensions);
+                            }
                         }
                         $size = fstat($output)['size'];
-                        if ($isDocument && $size > $documentProfile['max_raster_bytes']) {
-                            throw new RuntimeException('document_output_too_large');
-                        }
                         $sha = hash_file('sha256', stream_get_meta_data($output)['uri']);
-                        rewind($output);
+                        if ($sha === false || ! rewind($output)) {
+                            throw new RuntimeException('encoding_failed');
+                        }
+                        $stagedId = $this->reserveOutput($workspace, $row, $diskName, $key);
+                        if ($stagedId === null) {
+                            continue;
+                        }
                         (new StreamObjectStore(new LaravelObjectStore($disk)))->write($key, $output);
                     }
                     if ($version->source_kind === 'disk') {
                         $freshWorkspace = app(WorkspaceAccess::class)->resolveForWorker($principal, $workspaceId, $tenant, write: true, operation: 'files.process');
                         app(RenditionSource::class)->verify($freshWorkspace, $principal, $version);
                     }
-                    $published = DB::transaction(function () use ($principal, $workspaceId, $tenant, $version, $versionId, $row, $query, $token, $key, $mime, $size, $sha, $dimensions, $sourceDimensions, $diskName): bool {
+                    $targetRoot = $workspace->storage_root;
+                    $published = DB::transaction(function () use ($principal, $workspaceId, $tenant, $version, $versionId, $row, $query, $token, $key, $mime, $size, $sha, $dimensions, $sourceDimensions, $diskName, $stagedId, $targetRoot): bool {
                         $workspace = app(WorkspaceAccess::class)->resolveForWorker($principal, $workspaceId, $tenant, write: true, lock: true, operation: 'files.process');
+                        if ($workspace->storage_root !== $targetRoot) {
+                            throw new RuntimeException('rendition_storage_changed');
+                        }
                         $current = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', $version->entry_id)
                             ->where('current_version_id', $versionId)->whereNull('trashed_at')->lockForUpdate()->first();
                         if ($current === null) {
@@ -397,6 +433,9 @@ final class ThumbnailProcessor
                         if ($query()->where('lease_token', $token)->where('lease_expires_at', '>', now())->where('state', 'processing')->update($values) !== 1) {
                             return false;
                         }
+                        if ($stagedId !== null) {
+                            DB::table('fms_retired_renditions')->where('id', $stagedId)->delete();
+                        }
                         if ($row->replacement_recipe !== null && $row->object_key !== null) {
                             DB::table('fms_retired_renditions')->insert([
                                 'workspace_id' => $workspace->id, 'disk' => $row->disk, 'object_key' => $row->object_key,
@@ -405,8 +444,10 @@ final class ThumbnailProcessor
                                     ? now()->addSeconds(max(3600, (int) config('media-studio.processing.native.retirement_grace_seconds', 86400))) : null,
                             ]);
                         }
-                        app(Renditions::class)->project($current->id, $versionId, $row->preset, 'ready', (object) ['preset' => $row->preset, ...$values]);
-                        if ($sourceDimensions !== []) {
+                        app(Renditions::class)->project($current->id, $versionId, $row->preset, 'ready',
+                            (object) ['preset' => $row->preset, ...$values], entry: $current);
+                        if ($sourceDimensions !== [] && ($sourceDimensions['width'] !== (int) $current->width
+                            || $sourceDimensions['height'] !== (int) $current->height)) {
                             DB::table('fms_entries')->where('id', $current->id)->update($sourceDimensions);
                         }
                         $unfinished = DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true)
@@ -423,21 +464,43 @@ final class ThumbnailProcessor
                             'size' => $size, 'sha' => $sha, 'quality' => $effectiveQuality];
                     }
                 } catch (Throwable $error) {
-                    $known = ['encoder_unavailable', 'source_too_large', 'source_unavailable', 'source_changed', 'unsupported_dimensions', 'unsupported_image', 'rotation_failed', 'encoding_failed', 'image_memory_limit', 'output_too_large', 'metadata_requires_imagick'];
-                    $failed = $query()->where('lease_token', $token)->update(['state' => 'failed', 'lease_token' => null, 'lease_expires_at' => null,
-                        'failure_code' => in_array($error->getMessage(), $known, true) ? $error->getMessage() : 'processing_failed', 'updated_at' => now()]);
-                    if ($failed === 1 && $row->object_key === null) {
-                        app(Renditions::class)->project($row->entry_id, $versionId, $row->preset, 'failed');
+                    $known = [
+                        'encoder_unavailable', 'source_too_large', 'source_unavailable', 'source_changed',
+                        'unsupported_dimensions', 'unsupported_image', 'rotation_failed', 'encoding_failed',
+                        'encoded_image_invalid', 'image_memory_limit', 'output_too_large', 'metadata_requires_imagick', 'rendition_storage_changed',
+                        'document_thumbnails_disabled', 'document_renderer_unavailable', 'document_font_unavailable',
+                        'document_isolation_required', 'document_render_failed', 'document_vips_render_failed',
+                        'document_output_too_large', 'document_render_timeout', 'document_archive_invalid', 'document_archive_too_large',
+                        'document_active_content', 'document_external_content', 'document_format_unsupported',
+                        'document_temp_failed', 'document_zip_unavailable', 'process_output_limit',
+                    ];
+                    $failure = in_array($error->getMessage(), $known, true) ? $error->getMessage() : 'processing_failed';
+                    DB::transaction(function () use ($workspace, $query, $token, $row, $versionId, $failure): void {
+                        $locked = DB::table('fms_workspaces')->where('id', $workspace->id)->lockForUpdate()->first(['id']);
+                        if ($locked === null) {
+                            return;
+                        }
+                        $failed = $query()->where('state', 'processing')->where('lease_token', $token)
+                            ->update(['state' => 'failed', 'lease_token' => null, 'lease_expires_at' => null,
+                                'failure_code' => $failure, 'updated_at' => now()]);
+                        if ($failed === 1 && $row->object_key === null) {
+                            app(Renditions::class)->project($row->entry_id, $versionId, $row->preset, 'failed');
+                        }
+                    }, 3);
+                    if ($throwPermanentFailures || ! RenditionWork::isPermanent($failure)) {
+                        $lastError = $error;
                     }
-                    $lastError = $error;
                 } finally {
                     if (is_resource($output)) {
                         fclose($output);
                     }
-                    if ($disk !== null && ! $published && ! DB::table('fms_renditions')->where('disk', $diskName)->where('object_key', $key)->exists()
-                        && ! DB::table('fms_asset_versions')->where('disk', $diskName)->where('object_key', $key)->exists()) {
+                    if ($stagedId !== null && ! $published) {
                         try {
-                            $disk->delete($key);
+                            if (! DB::table('fms_renditions')->where('disk', $diskName)->where('object_key', $key)->exists()
+                                && ! DB::table('fms_asset_versions')->where('disk', $diskName)->where('object_key', $key)->exists()
+                                && ($disk->delete($key) || ! $disk->exists($key))) {
+                                DB::table('fms_retired_renditions')->where('id', $stagedId)->delete();
+                            }
                         } catch (Throwable $cleanupError) {
                             report($cleanupError);
                         }
@@ -449,9 +512,6 @@ final class ThumbnailProcessor
                 $image->clear();
             }
             $image = null;
-            if (is_resource($documentRaster)) {
-                fclose($documentRaster);
-            }
             if (is_resource($input)) {
                 fclose($input);
             }
@@ -459,6 +519,123 @@ final class ThumbnailProcessor
         if ($lastError !== null) {
             throw $lastError;
         }
+    }
+
+    /** @return array{resource, array, string} */
+    private function renderDocument(string $path, array $recipe, object $row): array
+    {
+        $generator = app($recipe['document_generator']);
+        if (! $generator instanceof ThumbnailGenerator) {
+            throw new RuntimeException('document_renderer_unavailable');
+        }
+
+        $preset = new ImagePreset($row->preset, DocumentThumbnails::imageRecipe($recipe));
+        $mime = $preset->mime();
+        $raster = null;
+        $output = null;
+        $image = null;
+        try {
+            if ($generator instanceof EncodedThumbnailGenerator) {
+                $output = $generator->rasterize($path, $recipe);
+                $this->checkDocumentRaster($output, $recipe['max_raster_bytes']);
+                $dimensions = app(EncodedImageVerifier::class)->dimensions($output, $mime);
+                if ($dimensions['width'] > $recipe['width'] || $dimensions['height'] > $recipe['height']) {
+                    throw new RuntimeException('encoded_image_invalid');
+                }
+            } else {
+                $raster = $generator->rasterize($path, $recipe);
+                $this->checkDocumentRaster($raster, $recipe['max_raster_bytes']);
+                $renderer = $this->autoRenderer('image/png', [$row]);
+                $image = $renderer->open(stream_get_meta_data($raster)['uri'], 16777216);
+                $output = tmpfile();
+                if (! is_resource($output)) {
+                    throw new RuntimeException('encoding_failed');
+                }
+                $dimensions = $renderer->render($image, $preset, $output);
+                $this->checkDocumentRaster($output, $recipe['max_raster_bytes']);
+                app(EncodedImageVerifier::class)->verify($output, $mime, $dimensions);
+            }
+
+            return [$output, $dimensions, $mime];
+        } catch (Throwable $error) {
+            if (is_resource($output)) {
+                fclose($output);
+            }
+            throw $error;
+        } finally {
+            if ($image instanceof \Imagick) {
+                $image->clear();
+            }
+            if (is_resource($raster)) {
+                fclose($raster);
+            }
+        }
+    }
+
+    private function checkDocumentRaster(mixed $stream, int $maximum): void
+    {
+        if (! is_resource($stream)) {
+            throw new RuntimeException('document_render_failed');
+        }
+        $bytes = fstat($stream)['size'] ?? 0;
+        if ($bytes < 1 || $bytes > $maximum) {
+            throw new RuntimeException('document_output_too_large');
+        }
+    }
+
+    private function reserveOutput(object $workspace, object $row, string $disk, string $key): ?int
+    {
+        return DB::transaction(function () use ($workspace, $row, $disk, $key): ?int {
+            $locked = DB::table('fms_workspaces')->where('id', $workspace->id)->whereNull('tree_operation_id')
+                ->whereNull('encryption_operation')->whereNull('retirement_id')->lockForUpdate()->first(['id', 'storage_root']);
+            if ($locked === null || $locked->storage_root !== $workspace->storage_root) {
+                return null;
+            }
+            $now = now();
+            $lease = DB::table('fms_renditions as r')->join('fms_entries as e', 'e.id', '=', 'r.entry_id')
+                ->where('r.id', $row->id)->where('r.state', 'processing')->where('r.lease_token', $row->lease_token)
+                ->where('r.lease_expires_at', '>', $now)->whereColumn('r.version_id', 'e.current_version_id')
+                ->where('e.workspace_id', $workspace->id)->whereNull('e.trashed_at')->whereNull('e.purging_at')->first(['r.id']);
+            if ($lease === null) {
+                return null;
+            }
+
+            // Publication removes this receipt. After a crash the normal rendition
+            // pruner can reclaim the exact native object key without listing storage.
+            return DB::table('fms_retired_renditions')->insertGetId([
+                'workspace_id' => $workspace->id, 'disk' => $disk, 'object_key' => $key,
+                'retired_at' => $now, 'delete_after' => $now->copy()->addDay(),
+            ]);
+        }, 3);
+    }
+
+    private function executionFor(object $row): RenditionExecution
+    {
+        $recipe = json_decode($row->replacement_recipe ?? $row->recipe ?? '{}', true, 16, JSON_THROW_ON_ERROR);
+
+        return RenditionExecution::forRecipe($recipe);
+    }
+
+    private function recipe(object $row): array
+    {
+        $encoded = $row->replacement_recipe ?? $row->recipe;
+
+        return $encoded === null ? ImagePresets::configured()[$row->preset]->recipe : json_decode($encoded, true, 16, JSON_THROW_ON_ERROR);
+    }
+
+    private function destinationDisk(array $recipe, object $workspace, object $version): string
+    {
+        return $recipe['disk'] ?? ($version->source_kind === 'disk' ? $workspace->disk : $version->disk);
+    }
+
+    private function imageReuseKey(string $name, array $recipe, array $dimensions, object $workspace, object $version): string
+    {
+        $geometry = ImageGeometry::forPreset($dimensions['width'], $dimensions['height'], new ImagePreset($name, $recipe));
+        $disk = $this->destinationDisk($recipe, $workspace, $version);
+        unset($recipe['width'], $recipe['height'], $recipe['quality'], $recipe['deduplicate']);
+        ksort($recipe);
+
+        return hash('sha256', json_encode([$geometry, $recipe, $disk], JSON_THROW_ON_ERROR));
     }
 
     private function autoRenderer(string $mimeType, array $rows): GdImageRenderer|ImagickImageRenderer
@@ -494,10 +671,11 @@ final class ThumbnailProcessor
     private function readSource(object $version, bool $video, ?int $documentLimit = null): mixed
     {
         $maxBytes = $video
-            ? max(1048576, min(1073741824, (int) config('media-studio.processing.video.max_source_bytes', 268435456)))
+            ? RenditionPlanner::videoSourceLimit()
             : (int) config('media-studio.processing.thumbnails.max_source_bytes', 26214400);
         $maxBytes = $documentLimit ?? $maxBytes;
-        if ($version->size_bytes > $maxBytes) {
+        $expected = (int) $version->size_bytes;
+        if ($expected > $maxBytes) {
             throw new RuntimeException('source_too_large');
         }
         $input = tmpfile();
@@ -507,14 +685,7 @@ final class ThumbnailProcessor
             if (! is_resource($input) || ! is_resource($source)) {
                 throw new RuntimeException('source_unavailable');
             }
-            $bytes = stream_copy_to_stream($source, $input, $maxBytes + 1);
-            if ($bytes === false || $bytes > $maxBytes) {
-                throw new RuntimeException('source_too_large');
-            }
-            if ($bytes !== (int) $version->size_bytes || ($version->sha256 !== null
-                && ! hash_equals($version->sha256, hash_file('sha256', stream_get_meta_data($input)['uri'])))) {
-                throw new RuntimeException('source_changed');
-            }
+            VerifiedStreamCopy::copy($source, $input, $expected, $version->sha256);
 
             return $input;
         } catch (Throwable $error) {

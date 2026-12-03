@@ -70,6 +70,7 @@ Examples and operational requirements: [read the guide](/embedding).
 | --- | --- | --- |
 | `appearance.logo_href` | `null` | Optional destination for the standalone Studio logo link. |
 | `appearance.primary_color` | `"#0866ff"` | Default Studio interface accent; instance branding can override presentation. |
+| `appearance.hour_cycle` | `null` | Set to `12` or `24` for pickers that include a time and for timestamps formatted through Studio's time preferences. Leave unset to follow the locale. The default config reads `MEDIA_STUDIO_HOUR_CYCLE`. |
 ## Routes
 
 Examples and operational requirements: [read the guide](/embedding).

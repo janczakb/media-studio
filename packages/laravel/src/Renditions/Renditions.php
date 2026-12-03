@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace UseFlex\MediaStudio\Renditions;
 
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Expression;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use LogicException;
@@ -25,10 +26,26 @@ final class Renditions
         });
     }
 
-    public function project(int $entryId, string $versionId, string $preset, string $state, ?object $rendition = null): void
+    public static function recipeProperty(Builder $query, string $column, string $property): string|Expression
     {
-        $entry = $state === 'queued' ? null : DB::table('fms_entries')->where('id', $entryId)->where('current_version_id', $versionId)
-            ->first(['thumbnail_preset', 'preview_preset']);
+        $selector = $column.'->'.$property;
+        if ($query->getConnection()->getDriverName() !== 'pgsql' || ! str_ends_with($column, 'replacement_recipe')) {
+            return $selector;
+        }
+
+        // Replacement recipes are stored as text on existing installations.
+        $grammar = $query->getGrammar();
+        $wrapped = $grammar->wrap($column);
+
+        return new Expression('CAST('.$wrapped.' AS json)'.substr($grammar->wrap($selector), strlen($wrapped)));
+    }
+
+    public function project(int $entryId, string $versionId, string $preset, string $state, ?object $rendition = null, ?object $entry = null): void
+    {
+        if ($entry === null && $state !== 'queued') {
+            $entry = DB::table('fms_entries')->where('id', $entryId)->where('current_version_id', $versionId)
+                ->first(['thumbnail_preset', 'preview_preset']);
+        }
         foreach (['thumbnail' => 'thumbnails', 'preview' => 'preview'] as $role => $config) {
             $selected = $entry?->{$role.'_preset'} ?? config('media-studio.processing.'.$config.'.preset', ($role === 'preview' ? 'large-v1' : 'thumbnail-v1'));
             if ($selected !== $preset) {

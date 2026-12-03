@@ -13,6 +13,16 @@ use UseFlex\MediaStudio\Workspaces\DefaultWorkspace;
 
 final class WorkspaceAccess
 {
+    private const AUTHORIZED_READ = 'fms.authorized-workspace-read';
+
+    /** Reuse one verified request snapshot. Writes and worker access always resolve independently. */
+    public function rememberRead(Principal $principal, object $workspace): void
+    {
+        if (in_array(request()->method(), ['GET', 'HEAD'], true)) {
+            request()->attributes->set(self::AUTHORIZED_READ, [$principal->key(), clone $workspace]);
+        }
+    }
+
     public function query(Principal $principal): Builder
     {
         return $this->queryForTenant($principal, $this->tenant($principal));
@@ -45,7 +55,9 @@ final class WorkspaceAccess
 
     public function resolve(Principal $principal, string $workspaceId, bool $write = false, bool $lock = false): object
     {
-        $workspace = $this->resolveQuery($this->query($principal), $workspaceId, $write, $lock);
+        $prior = ! $write && ! $lock ? request()->attributes->get(self::AUTHORIZED_READ) : null;
+        $workspace = is_array($prior) && $prior[0] === $principal->key() && $prior[1]->public_id === $workspaceId
+            ? clone $prior[1] : $this->resolveQuery($this->query($principal), $workspaceId, $write, $lock);
         $actor = request()->user();
         if ($actor === null || Principal::fromUser($actor)->key() !== $principal->key()) {
             $actor = app(StudioPermissions::class)->actor($principal);

@@ -1,5 +1,5 @@
 import type { BrowseQuery } from './contracts';
-export type StudioView = Exclude<BrowseQuery['view'], 'folders'> | 'shares' | 'tags' | 'notifications' | 'members' | 'application' | 'ai' | 'integrations';
+export type StudioView = Exclude<BrowseQuery['view'], 'folders'> | 'shares' | 'tags' | 'notifications' | 'members' | 'application' | 'ai' | 'integrations' | 'administration';
 export type StudioLocation = {
     view: StudioView;
     integration?: 'slack' | null;

@@ -9,8 +9,11 @@ export type ApplicationLibraryProps = {
     toolSlot: HTMLDivElement | null;
     titleCountSlot: HTMLSpanElement | null;
 };
-export declare function ApplicationFilesPage({ transport, portal, locale, sourceId, folderId, search, onNavigate, renderLibrary }: {
+export declare function ApplicationFilesPage({ transport, catalog, sourceError, onRetrySources, portal, locale, sourceId, folderId, search, onNavigate, renderLibrary }: {
     transport: ApplicationFilesTransport;
+    catalog: Awaited<ReturnType<ApplicationFilesTransport['sources']>> | null;
+    sourceError: string;
+    onRetrySources: () => void;
     portal: HTMLDivElement;
     locale: string;
     sourceId: string | null;

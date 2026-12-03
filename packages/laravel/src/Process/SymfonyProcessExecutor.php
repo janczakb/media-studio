@@ -55,13 +55,15 @@ final class SymfonyProcessExecutor implements ProcessExecutor
         $process->disableOutput();
         try {
             $process->start();
+            $pollDelay = 2000;
             while ($process->isRunning()) {
                 $process->checkTimeout();
                 clearstatcache(true, $destination);
                 if ((@filesize($destination) ?: 0) > $maximum) {
                     throw new RuntimeException('output_too_large');
                 }
-                usleep(50000);
+                usleep($pollDelay);
+                $pollDelay = min(50000, $pollDelay * 2);
             }
             clearstatcache(true, $destination);
             $size = @filesize($destination);

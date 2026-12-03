@@ -120,9 +120,10 @@ test('upward manual scrolling is not pulled back to the selection when the viewp
   await expect(tree).toHaveCSS('overflow-anchor','none');assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
-test('slow upward scrolling defers restored branch changes until idle and preserves the visible anchor',async()=>{
+test('slow upward scrolling preserves the visible anchor through restored branch updates',async()=>{
  const {page,errors}=await open(1280,{delayFolders:45,restoredBranch:true});try{
   const tree=page.locator('.fms-sidebar-folder-tree');await expect(page.locator('.fms-sidebar-folders')).toHaveAttribute('aria-busy','false');
+  const start=await tree.evaluate(el=>el.scrollTop);
   await tree.hover();await page.mouse.wheel(0,-12);
   const frames=await tree.evaluate(el=>new Promise(resolve=>{
    const samples=[];let previous=null,count=0;
@@ -132,11 +133,12 @@ test('slow upward scrolling defers restored branch changes until idle and preser
     const current={total:el.scrollHeight,rows:[...el.querySelectorAll('[data-folder-key]')].filter(n=>n.getBoundingClientRect().bottom>top).map(n=>({key:n.dataset.folderKey,parent:n.dataset.folderParent,page:n.dataset.folderPage,text:n.textContent,y:n.getBoundingClientRect().top}))};
     if(previous&&current.total!==previous.total){const old=previous.rows[0];const same=old&&(current.rows.find(row=>row.key===old.key)??(!old.text&&current.rows.find(row=>row.parent===old.parent&&row.page===old.page)));samples.push({oldTotal:previous.total,total:current.total,shift:same?same.y-old.y:null});}
     previous=current;
-    if(++count<300)requestAnimationFrame(tick);else resolve({samples,total:current.total,anchor:current.rows[0]});
+    if(++count<300)requestAnimationFrame(tick);else resolve({samples,position:el.scrollTop,anchor:current.rows[0]});
    };requestAnimationFrame(tick);
   }));
-  assert.equal(frames.samples.length,0,'active scrolling must keep the displayed projection stable');
-  await expect.poll(()=>tree.evaluate(el=>el.scrollHeight)).not.toBe(frames.total);
+  assert.ok(frames.position<start,'the user scrolls upwards');
+  await expect.poll(()=>page.evaluate(()=>window.folderCalls.some(({query})=>query.parent?.startsWith('earlier-')))).toBe(true);
+  for(const sample of frames.samples)if(sample.shift!==null)assert.ok(Math.abs(sample.shift)<=8,'restored rows may not jump past the visible anchor');
   const anchorAfter=await tree.evaluate((el,saved)=>{const rows=[...el.querySelectorAll('[data-folder-key]')];const row=rows.find(n=>n.dataset.folderKey===saved.key)??(!saved.text&&rows.find(n=>n.dataset.folderParent===saved.parent&&n.dataset.folderPage===saved.page));return row?.getBoundingClientRect().top;},frames.anchor);
   if(anchorAfter!==undefined)assert.ok(Math.abs(anchorAfter-frames.anchor.y)<=4,'idle publication preserves the current anchor');
   assert.deepEqual(errors,[]);
@@ -169,6 +171,6 @@ for(const width of [390,1280])test('dock opens a full-screen search overlay with
  await page.keyboard.press('Escape');await expect(dialog).toBeHidden();
  await dock.getByRole('button',{name:'Search by name…',exact:true}).click();await expect(input).toHaveValue('Final');await expect(dialog.locator('.fms-search-filter-disclosure')).toHaveAttribute('data-expanded','true');
  await dialog.getByRole('button',{name:'Close',exact:true}).click();await expect(dialog).toBeHidden();
- await page.keyboard.press('s');await expect(dialog).toBeVisible();await page.mouse.click(4,4);await expect(dialog).toBeHidden();assert.deepEqual(errors,[]);
+ await page.keyboard.press('ControlOrMeta+k');await expect(dialog).toBeVisible();await page.mouse.click(4,4);await expect(dialog).toBeHidden();assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });

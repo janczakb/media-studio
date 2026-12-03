@@ -10,6 +10,7 @@ export function useWorkspaceDirectory({transport, workspaceId, workspaceIds}: St
   const [workspaceIdentity,setWorkspaceIdentity]=useState(false);
   const [appearance,setAppearance]=useState<{primaryColor?:string}>({});
   const [viewer,setViewer]=useState<{name?:string|null;email?:string|null;avatarUrl?:string|null}>({});
+  const [canAdminister,setCanAdminister]=useState(false);
   const [canCreate, setCanCreate] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -20,7 +21,7 @@ export function useWorkspaceDirectory({transport, workspaceId, workspaceIds}: St
   useEffect(() => {
     const controller = new AbortController();
     const scope = JSON.parse(scopeKey) as string[];
-    setLoading(true); setAppearance({});setViewer({});setError(''); setWorkspaces([]); setCanCreate(false);
+    setLoading(true); setAppearance({});setViewer({});setError(''); setWorkspaces([]); setCanCreate(false); setCanAdminister(false);
     const find = async (id: string) => {
       try {return await transport.workspace!(id, controller.signal);}
       catch (error) {
@@ -40,10 +41,10 @@ export function useWorkspaceDirectory({transport, workspaceId, workspaceIds}: St
         const item = await find(deepLink);
         if (item) items = [...items, item];
       }
-      if (!controller.signal.aborted) {setWorkspaces(items);setWorkspaceIdentity('workspaceIdentity' in result&&result.workspaceIdentity===true);setAppearance('appearance' in result?result.appearance??{}:{});setViewer('viewer' in result?result.viewer??{}:{});setMultipleEnabled('workspacesEnabled' in result?result.workspacesEnabled!==false:!workspaceId); setWorkspaceLimit('workspaceLimit' in result?result.workspaceLimit??10:10);setCanCreate(!workspaceId && ('workspaceCreationAllowed' in result?result.workspaceCreationAllowed??result.canCreate:result.canCreate));}
+      if (!controller.signal.aborted) {setWorkspaces(items);setCanAdminister('canAdminister' in result&&result.canAdminister===true);setWorkspaceIdentity('workspaceIdentity' in result&&result.workspaceIdentity===true);setAppearance('appearance' in result?result.appearance??{}:{});setViewer('viewer' in result?result.viewer??{}:{});setMultipleEnabled('workspacesEnabled' in result?result.workspacesEnabled!==false:!workspaceId); setWorkspaceLimit('workspaceLimit' in result?result.workspaceLimit??10:10);setCanCreate(!workspaceId && ('workspaceCreationAllowed' in result?result.workspaceCreationAllowed??result.canCreate:result.canCreate));}
     })().catch(error => {if (!controller.signal.aborted) setError(errorText(error));})
       .finally(() => {if (!controller.signal.aborted) setLoading(false);});
     return () => controller.abort();
   }, [transport, workspaceId, scopeKey, attempt]);
-  return {workspaceIdentity,appearance,viewer,workspaces, setWorkspaces,multipleEnabled, canCreate:canCreate&&workspaces.filter(w=>w.role==='owner').length<workspaceLimit, loading, error};
+  return {workspaceIdentity,canAdminister,appearance,viewer,workspaces, setWorkspaces,multipleEnabled, canCreate:canCreate&&workspaces.filter(w=>w.role==='owner').length<workspaceLimit, loading, error};
 }

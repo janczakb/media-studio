@@ -128,6 +128,28 @@ function createManagementTransport(options) {
     return result;
   }
   return {
+    administration: {
+      batches: (signal) => request("/administration/jobs/batches", signal),
+      previewBatch: (workspaceId, limit, signal) => request("/administration/jobs/batches/preview" + query({ workspaceId, limit: String(limit) }, null), signal),
+      createBatch: (data, signal) => request("/administration/jobs/batches", signal, data, "POST"),
+      trends: (days, signal) => request("/administration/trends" + query({ days }, null), signal),
+      checkStorage: (workspaceId, signal) => request("/administration/storage/checks", signal, { workspaceId }, "POST"),
+      capabilities: (signal) => request("/administration/capabilities", signal),
+      jobDetails: (kind, id, signal) => request("/administration/jobs/" + kind + "/" + encodeURIComponent(id), signal),
+      retryExtraction: (id, signal) => request("/administration/jobs/extraction/" + encodeURIComponent(id) + "/retry", signal, {}, "POST"),
+      retryRendition: (id, signal) => request("/administration/jobs/renditions/" + encodeURIComponent(id) + "/retry", signal, {}, "POST"),
+      aiUsage: (filters, cursor, signal) => page("/administration/ai-usage" + query(filters, cursor), signal),
+      report: (report, signal) => request("/administration/reports/" + report, signal),
+      access: (filters, cursor, signal) => page("/administration/access" + query(filters, cursor), signal),
+      revoke: (kind, id, reason, signal) => request("/administration/access/" + kind + "/" + encodeURIComponent(id) + "/revoke", signal, { reason }, "POST"),
+      overview: (signal) => request("/administration/overview", signal),
+      setWorkspaceLimits: (id, data, signal) => request("/administration/workspaces/" + encodeURIComponent(id) + "/limits", signal, data, "PUT"),
+      exportActivity: (filters, signal) => request("/administration/activity/export" + query({ ...filters }, null), signal),
+      activityDetails: (id, signal) => request("/administration/activity/events/" + encodeURIComponent(id), signal),
+      workspaces: (cursor, signal, filters) => page("/administration/workspaces" + query({ ...filters }, cursor), signal),
+      jobs: (state, cursor, signal, kind, filters) => page("/administration/jobs" + query({ state, kind, ...filters }, cursor), signal),
+      activity: (filters, cursor, signal) => page("/administration/activity" + query({ ...filters }, cursor), signal)
+    },
     browserPush: {
       workerUrl: base + "/push/worker.js",
       status: (workspace, device, signal) => request(path(workspace, "notification-push") + (device ? "?device=" + encodeURIComponent(device) : ""), signal),
@@ -138,6 +160,7 @@ function createManagementTransport(options) {
     governanceAudit: (workspace, cursor, signal) => request(path(workspace, "audit") + query({}, cursor), signal),
     inviteShare: (workspace, input, signal) => request(path(workspace, "shares/invitations"), signal, input, "POST"),
     publishReview: (workspace, id, signal) => request(path(workspace, "shares/" + encodeURIComponent(id) + "/publish-review"), signal, {}, "POST"),
+    shareUploadOptions: (workspace, signal) => request(path(workspace, "shares/upload-options"), signal),
     shareLink: (workspace, id, signal) => request(path(workspace, "shares/" + encodeURIComponent(id) + "/link"), signal),
     shareAnalytics: (workspace, id, days, signal) => request(path(workspace, "shares/" + encodeURIComponent(id) + "/analytics?days=" + days), signal),
     deleteShare: (workspace, id, revision, signal) => request(path(workspace, "shares/" + encodeURIComponent(id)), signal, { revision }, "DELETE"),
@@ -152,7 +175,7 @@ function createManagementTransport(options) {
       return "treeOperation" in result ? result.items[0] : result;
     },
     readVisibleNotifications: (workspace, ids, signal) => request(path(workspace, "notifications/read-visible"), signal, { ids }, "POST"),
-    notifications: (workspace, unread, cursor, signal) => page(path(workspace, "notifications") + query({ unread }, cursor), signal),
+    notifications: (workspace, unread, cursor, signal, limit) => page(path(workspace, "notifications") + query({ unread, limit: limit?.toString() }, cursor), signal),
     readNotification: (workspace, id, read, signal) => request(path(workspace, "notifications/" + encodeURIComponent(id)), signal, { read }, "PATCH"),
     readAllNotifications: (workspace, signal) => request(path(workspace, "notifications/read-all"), signal, {}, "POST"),
     tags: (workspace, search, cursor, signal) => page(path(workspace, "tags") + query({ search }, cursor), signal)
@@ -179,7 +202,7 @@ function createUploadTransport(options) {
   const base = options.baseUrl.replace(/\/$/, "");
   if (!/^https?:\/\//.test(base) && !base.startsWith("/"))
     throw new Error("An HTTP(S) or root-relative API URL is required.");
-  const path = (w, suffix) => `${base}/workspaces/${encodeURIComponent(w)}/${suffix}`;
+  const path = (w, suffix) => options.scope === "share" ? `${base}/${suffix}` : `${base}/workspaces/${encodeURIComponent(w)}/${suffix}`;
   const partPath = (w, id, index) => path(w, `upload-sessions/${encodeURIComponent(id)}/parts/${index}`);
   async function request(url, signal, method = "GET", data) {
     const headers = new Headers({ Accept: "application/json" });
@@ -266,7 +289,7 @@ function createUploadTransport(options) {
       size: file.size,
       mime: file.type || "application/octet-stream",
       key,
-      direct: !!globalThis.crypto?.subtle
+      direct: options.scope !== "share" && !!globalThis.crypto?.subtle
     }),
     session: (w, id, s) => request(path(w, `upload-sessions/${encodeURIComponent(id)}`), s),
     part: async (w, id, index, blob, s, progress, transport) => {

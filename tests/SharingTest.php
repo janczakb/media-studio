@@ -21,8 +21,12 @@ use UseFlex\MediaStudio\Access\TenantResolver;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Integrations\Spatie\SourceIndexer;
+use UseFlex\MediaStudio\Processing\EditedVersionRetention;
+use UseFlex\MediaStudio\Sharing\ArchiveDownload;
 use UseFlex\MediaStudio\Sharing\PrepareArchive;
 use UseFlex\MediaStudio\Sharing\ShareEngagement;
+use UseFlex\MediaStudio\Sharing\Shares;
+use UseFlex\MediaStudio\Trash\TrashShares;
 
 final class SharingTest extends TestCase
 {
@@ -110,6 +114,133 @@ final class SharingTest extends TestCase
         $this->postJson($share['url'].'/uploads', ['file' => UploadedFile::fake()->image('later.png')])->assertForbidden();
     }
 
+    public function test_guest_folder_upload_preserves_paths_and_enforces_link_limits(): void
+    {
+        config()->set('media-studio.sharing.guest_upload_enabled', true);
+        config()->set('media-studio.sharing.guest_upload_max_folders', 2);
+        $workspace = $this->workspace();
+        $folder = $this->folder($workspace, 'Drop box');
+        $outside = $this->folder($workspace, 'Outside');
+        $policy = ['extensions' => ['txt'], 'maxFileMiB' => 1, 'allowFolders' => true];
+        $share = $this->share($workspace, [$folder], ['allowUpload' => true, 'uploadPolicy' => $policy]);
+        $this->assertSame($policy, $share['uploadPolicy']);
+        $this->getJson($share['url'].'/upload-policy')->assertOk()->assertJsonPath('accept', '.txt')->assertJsonPath('ordinaryMaxBytes', 1048576);
+        $resolve = $share['url'].'/folders/resolve';
+        $this->postJson($resolve, ['parent' => $outside, 'paths' => ['Nested']])->assertNotFound();
+        $this->postJson($resolve, ['paths' => ['../Outside']])->assertUnprocessable();
+        $nested = $this->postJson($resolve, ['paths' => ['Campaign/Final']])->assertOk()->json('items.0.id');
+        $this->postJson($resolve, ['paths' => ['Campaign/Final']])->assertOk()->assertJsonPath('items.0.id', $nested);
+        $this->postJson($resolve, ['paths' => ['Over limit']])->assertUnprocessable();
+        $this->postJson($share['url'].'/uploads', ['parent' => $nested, 'file' => UploadedFile::fake()->image('wrong.png')])->assertUnprocessable();
+        $this->postJson($share['url'].'/uploads', ['parent' => $nested, 'file' => UploadedFile::fake()->createWithContent('notes.txt', 'Text upload')])->assertCreated();
+        $this->getJson($share['url'].'/entries?parent='.$nested)->assertOk()->assertJsonPath('items.0.name', 'notes.txt');
+        $this->patchJson($this->url($workspace, 'shares/'.$share['id']), ['revision' => 1, 'uploadPolicy' => ['allowFolders' => false]])->assertOk();
+        $this->postJson($resolve, ['paths' => ['Campaign']])->assertForbidden();
+    }
+
+    public function test_share_upload_options_and_writes_use_the_workspace_extension_policy(): void
+    {
+        config()->set('media-studio.sharing.guest_upload_enabled', true);
+        $workspace = $this->workspace();
+        $folder = $this->folder($workspace, 'Upload policy');
+        $settings = DB::table('fms_workspaces')->where('public_id', $workspace);
+        $settings->update(['studio_settings' => json_encode(['extensions' => ['txt', 'pdf', 'png']], JSON_THROW_ON_ERROR)]);
+        config()->set('media-studio.upload.extensions', ['txt', 'pdf', 'jpg']);
+        $this->getJson($this->url($workspace, 'shares/upload-options'))->assertOk()
+            ->assertJsonPath('extensions', ['pdf', 'txt'])
+            ->assertJsonPath('categories', ['pdf' => 'document', 'txt' => 'document']);
+        $input = ['title' => 'Controlled upload types', 'entryIds' => [$folder], 'allowUpload' => true];
+        foreach ([['jpg'], ['png'], ['../pdf'], ['PDF'], ['pdf', 'pdf'], ['label' => 'pdf']] as $extensions) {
+            $this->postJson($this->url($workspace, 'shares'), [...$input, 'uploadPolicy' => ['extensions' => $extensions]])->assertUnprocessable();
+        }
+        $share = $this->share($workspace, [$folder], ['allowUpload' => true, 'uploadPolicy' => ['extensions' => ['txt', 'pdf']]]);
+        $this->patchJson($this->url($workspace, 'shares/'.$share['id']), ['revision' => 1, 'uploadPolicy' => ['extensions' => ['jpg']]])
+            ->assertUnprocessable()->assertJsonValidationErrors('uploadPolicy.extensions.0');
+        $image = UploadedFile::fake()->image('photo.png');
+        $spoofed = new UploadedFile($image->getPathname(), 'photo.txt', 'text/plain', null, true);
+        $this->postJson($share['url'].'/uploads', ['file' => $spoofed])->assertUnprocessable();
+        $this->assertDatabaseHas('fms_shares', ['public_id' => $share['id'], 'revision' => 1, 'guest_upload_count' => 0]);
+        Gate::define('studio.shares.manage', fn () => false);
+        $this->getJson($this->url($workspace, 'shares/upload-options'))->assertForbidden();
+    }
+
+    public function test_guest_chunks_are_resumable_and_cannot_be_used_by_another_link(): void
+    {
+        config()->set('media-studio.sharing.guest_upload_enabled', true);
+        config()->set('media-studio.upload.sessions.enabled', true);
+        config()->set('media-studio.upload.sessions.chunk_bytes', 65536);
+        $workspace = $this->workspace();
+        $folder = $this->folder($workspace, 'Chunk uploads');
+        $share = $this->share($workspace, [$folder], ['allowUpload' => true, 'uploadPolicy' => ['extensions' => ['txt'], 'maxFileMiB' => 1]]);
+        $other = $this->share($workspace, [$folder], ['allowUpload' => true]);
+        $create = $share['url'].'/upload-sessions';
+        $this->getJson($share['url'].'/upload-policy')->assertOk()->assertJsonPath('enabled', true);
+        $this->withCredentials()->withCookie(config('session.cookie'), app('session.store')->getId());
+        $data = ['name' => 'chunks.txt', 'size' => 65539, 'key' => 'test-guest-chunk-0001'];
+        $this->postJson($create, [...$data, 'size' => 1048577])->assertUnprocessable();
+        $this->postJson($create, [...$data, 'name' => 'chunks.png'])->assertUnprocessable();
+        $id = $this->postJson($create, $data)->assertCreated()->json('id');
+        $session = $create.'/'.$id;
+        $this->getJson($other['url'].'/upload-sessions/'.$id)->assertNotFound();
+        $this->getJson($this->url($workspace, 'upload-sessions/'.$id))->assertNotFound();
+        $this->postJson($session.'/complete')->assertConflict();
+        $headers = ['CONTENT_TYPE' => 'application/octet-stream', 'HTTP_ACCEPT' => 'application/json'];
+        $this->call('PUT', $session.'/parts/1', [], $this->prepareCookiesForRequest(), [], $headers, 'end')->assertNoContent();
+        $this->getJson($session)->assertOk()->assertJsonPath('acceptedParts', [1]);
+        $this->call('PUT', $session.'/parts/0', [], $this->prepareCookiesForRequest(), [], $headers, str_repeat('a', 65536))->assertNoContent();
+        $entry = $this->postJson($session.'/complete')->assertCreated()->json('id');
+        $this->postJson($session.'/complete')->assertCreated()->assertJsonPath('id', $entry);
+        $this->assertDatabaseHas('fms_shares', ['public_id' => $share['id'], 'guest_upload_count' => 1, 'guest_upload_bytes' => 65539]);
+        $this->assertDatabaseHas('fms_activity', ['entry_public_id' => $entry, 'event' => 'guest_uploaded', 'actor_type' => 'guest']);
+        $this->patchJson($this->url($workspace, 'shares/'.$share['id']), ['revision' => 1, 'revoked' => true])->assertOk();
+        $this->getJson($session)->assertNotFound();
+    }
+
+    public function test_portal_folder_cursors_are_scoped_and_ignore_files(): void
+    {
+        $workspace = $this->workspace();
+        $root = $this->folder($workspace, 'Root');
+        $a = $this->folder($workspace, 'A', $root);
+        $b = $this->folder($workspace, 'B', $root);
+        $this->folder($workspace, 'Nested', $a);
+        $this->file($workspace, 'in-root.png', $root);
+        $outside = $this->folder($workspace, 'Outside');
+        $share = $this->share($workspace, [$root]);
+        $folders = $share['url'].'/folders';
+        $this->getJson($folders)->assertOk()->assertJsonPath('items.0.id', $root);
+        $first = $this->getJson($folders.'?parent='.$root.'&limit=1')->assertOk()->assertJsonPath('items.0.id', $a)
+            ->assertJsonPath('items.0.hasChildFolders', true)->json('nextCursor');
+        $second = $this->getJson($folders.'?parent='.$root.'&limit=1&cursor='.urlencode($first))->assertOk()
+            ->assertJsonPath('items.0.id', $b)->assertJsonPath('nextCursor', null)->json('previousCursor');
+        $this->getJson($folders.'?parent='.$root.'&limit=1&cursor='.urlencode($second))->assertOk()->assertJsonPath('items.0.id', $a);
+        $this->getJson($folders.'?parent='.$outside)->assertNotFound();
+        $this->get($share['url'].'?parent='.$a)->assertOk()->assertSee('portal-folder-tree')->assertDontSee($outside);
+    }
+
+    public function test_portal_file_comments_stay_in_their_share_and_require_permission(): void
+    {
+        $workspace = $this->workspace();
+        $folder = $this->folder($workspace, 'Client campaign');
+        $file = $this->file($workspace, 'proof.png', $folder);
+        $otherFile = $this->file($workspace, 'sibling.png', $folder);
+        $outside = $this->file($workspace, 'private.png');
+        $share = $this->share($workspace, [$folder]);
+        $other = $this->share($workspace, [$folder], ['recipientPermission' => 'comment']);
+        $endpoint = $share['url'].'/entries/'.$file.'/comments';
+        $this->postJson($endpoint, ['body' => 'Please revise the header.'])->assertForbidden();
+        $management = $this->url($workspace, 'shares/'.$share['id']);
+        $this->patchJson($management, ['revision' => 1, 'recipientPermission' => 'comment'])->assertOk();
+        $this->get($share['url'].'?parent='.$folder)->assertOk()->assertSee('data-comments-toggle', false);
+        $this->postJson($endpoint, ['body' => 'Please revise the header.'])->assertCreated();
+        $this->getJson($endpoint)->assertOk()->assertJsonPath('items.0.body', 'Please revise the header.');
+        $this->get($share['url'].'?parent='.$folder)->assertOk()->assertDontSee('Please revise the header.');
+        $this->getJson($share['url'].'/entries/'.$otherFile.'/comments')->assertOk()->assertJsonCount(0, 'items');
+        $this->getJson($other['url'].'/entries/'.$file.'/comments')->assertOk()->assertJsonCount(0, 'items');
+        $this->postJson($share['url'].'/entries/'.$outside.'/comments', ['body' => 'Outside scope'])->assertNotFound();
+        $this->patchJson($management, ['revision' => 2, 'recipientPermission' => null])->assertOk();
+        $this->getJson($endpoint)->assertForbidden();
+    }
+
     public function test_guest_upload_reauthorizes_the_share_owner_in_the_original_tenant(): void
     {
         config()->set('media-studio.sharing.guest_upload_enabled', true);
@@ -154,7 +285,8 @@ final class SharingTest extends TestCase
         $this->postJson($share['url'].'/archive-jobs')->assertStatus(423);
         $this->postJson($share['url'].'/unlock', ['password' => 'private-password'])->assertOk();
         $job = $this->postJson($share['url'].'/archive-jobs')->assertAccepted()->json('id');
-        $this->getJson($share['url'].'/archive-jobs/'.$job)->assertOk()->assertJsonPath('state', 'ready');
+        $this->getJson($share['url'].'/archive-jobs/'.$job)->assertOk()->assertJsonPath('state', 'ready')
+            ->assertHeader('Referrer-Policy', 'no-referrer')->assertHeader('Cache-Control', 'no-store, private');
         $this->get($share['url'].'/archive-jobs/'.$job.'/result')->assertDownload('shared-collection.zip');
         $this->getJson($other['url'].'/archive-jobs/'.$job)->assertNotFound();
         $this->getJson($this->url($workspace, 'archive-jobs/'.$job))->assertNotFound();
@@ -222,6 +354,47 @@ final class SharingTest extends TestCase
         $this->get($this->url($workspace, 'archive-jobs/'.$id.'/result'))->assertDownload('media.zip');
     }
 
+    public function test_signed_in_archive_requests_are_bounded_per_principal_and_workspace(): void
+    {
+        config()->set('media-studio.downloads.background_enabled', true);
+        Queue::fake([PrepareArchive::class]);
+        $workspace = $this->workspace();
+        $file = $this->file($workspace, 'queued.png');
+        $url = $this->url($workspace, 'archive-jobs');
+        for ($count = 0; $count < 3; $count++) {
+            $this->postJson($url, ['entries' => [$file]])->assertAccepted();
+        }
+        $this->postJson($url, ['entries' => [$file]])->assertStatus(429);
+        Queue::assertPushed(PrepareArchive::class, 3);
+
+        $another = $this->workspace('Other');
+        $otherFile = $this->file($another, 'other.png');
+        $this->postJson($this->url($another, 'archive-jobs'), ['entries' => [$otherFile]])->assertAccepted();
+    }
+
+    public function test_archive_prune_waits_for_the_worker_timeout_before_deleting_processing_objects(): void
+    {
+        config()->set('media-studio.downloads.background_enabled', true);
+        config()->set('media-studio.downloads.background_disk', 'studio-test');
+        config()->set('queue.default', 'sync');
+        $workspace = $this->workspace();
+        $file = $this->file($workspace, 'prune.png');
+        $id = $this->postJson($this->url($workspace, 'archive-jobs'), ['entries' => [$file]])->assertAccepted()->json('id');
+        $key = DB::table('fms_archive_jobs')->where('id', $id)->value('object_key');
+        DB::table('fms_archive_jobs')->where('id', $id)->update([
+            'state' => 'processing', 'lease_token' => str_repeat('b', 32),
+            'updated_at' => now(), 'expires_at' => now()->subMinute(),
+        ]);
+        $this->artisan('media-studio:prune-archives')->assertSuccessful();
+        $this->assertDatabaseHas('fms_archive_jobs', ['id' => $id]);
+        Storage::disk('studio-test')->assertExists($key);
+
+        $this->travel(71)->minutes();
+        $this->artisan('media-studio:prune-archives')->assertSuccessful();
+        $this->assertDatabaseMissing('fms_archive_jobs', ['id' => $id]);
+        Storage::disk('studio-test')->assertMissing($key);
+    }
+
     public function test_background_archive_is_owner_scoped_repeatable_and_invalidated_by_changes(): void
     {
         config()->set('media-studio.downloads.background_enabled', true);
@@ -243,6 +416,97 @@ final class SharingTest extends TestCase
         $this->artisan('media-studio:prune-archives')->assertSuccessful();
         Storage::disk('studio-test')->assertMissing($archive->object_key);
         $this->assertDatabaseMissing('fms_archive_jobs', ['id' => $job]);
+    }
+
+    public function test_archive_inspection_batches_versions_and_checks_expiry_in_every_batch(): void
+    {
+        $workspace = $this->workspace();
+        $folder = $this->folder($workspace, 'Collection');
+        $root = DB::table('fms_entries')->where('public_id', $folder)->first();
+        $scope = DB::table('fms_workspaces')->where('public_id', $workspace)->first();
+        $principal = Principal::fromUser(auth()->user());
+        $entryIds = [];
+        for ($index = 1; $index <= 240; $index++) {
+            $name = "file-$index.txt";
+            $version = (string) Str::ulid();
+            $id = DB::table('fms_entries')->insertGetId([
+                'workspace_id' => $scope->id, 'parent_id' => $root->id, 'parent_scope' => $root->id,
+                'public_id' => (string) Str::ulid(), 'kind' => 'file', 'sort_group' => 1,
+                'name' => $name, 'normalized_name' => $name, 'current_version_id' => $version,
+            ]);
+            $entryIds[$index] = $id;
+            DB::table('fms_asset_versions')->insert([
+                'entry_id' => $id, 'id' => $version, 'disk' => 'studio-test', 'object_key' => "fixture/$name",
+                'sha256' => hash('sha256', $name), 'mime_type' => 'text/plain', 'size_bytes' => 1, 'created_at' => now(),
+            ]);
+        }
+        DB::table('fms_asset_rights')->insert(['entry_id' => $entryIds[1], 'expires_at' => now()->utc()->addHour()]);
+        $archives = app(ArchiveDownload::class);
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $inspection = $archives->inspect($scope, $principal, [$root], 250);
+            self::assertCount(8, DB::getQueryLog());
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        self::assertTrue($inspection['expiring']);
+        DB::table('fms_asset_rights')->insert(['entry_id' => $entryIds[240], 'expires_at' => now()->utc()->subMinute()]);
+        try {
+            $archives->inspect($scope, $principal, [$root], 250);
+            self::fail('An expired file at the end of the collection must block download.');
+        } catch (HttpException $error) {
+            self::assertSame(403, $error->getStatusCode());
+        }
+    }
+
+    public function test_archive_writer_rejects_a_changed_path_before_opening_the_original(): void
+    {
+        $workspace = $this->workspace();
+        $file = $this->file($workspace, 'Original.png');
+        $scope = DB::table('fms_workspaces')->where('public_id', $workspace)->first();
+        $snapshot = DB::table('fms_entries')->where('public_id', $file)->first();
+        $principal = Principal::fromUser(auth()->user());
+        $output = tmpfile();
+        try {
+            app(ArchiveDownload::class)->write($scope, $principal, [$snapshot], function () use ($scope, $snapshot): object {
+                DB::table('fms_entries')->where('id', $snapshot->id)
+                    ->update(['name' => 'Renamed.png', 'revision' => $snapshot->revision + 1]);
+
+                return $scope;
+            }, $output, 1);
+            self::fail('A changed entry must not be written under a stale ZIP path.');
+        } catch (HttpException $error) {
+            self::assertSame(409, $error->getStatusCode());
+            self::assertSame(0, ftell($output));
+        } finally {
+            fclose($output);
+        }
+    }
+
+    public function test_archive_paths_stay_unique_when_an_existing_name_matches_the_generated_suffix(): void
+    {
+        $workspace = $this->workspace();
+        $root = $this->folder($workspace, 'Collection');
+        $this->folder($workspace, 'Review', $root);
+        $literal = $this->folder($workspace, 'Placeholder', $root);
+        $collision = $this->folder($workspace, 'Review.', $root);
+        $suffix = 'Review-'.$collision;
+        $this->patchJson($this->url($workspace, 'entries/'.$literal), ['name' => $suffix, 'revision' => 1])->assertOk();
+        $share = $this->share($workspace, [$root], ['allowDownload' => true, 'allowArchive' => true]);
+
+        $path = tempnam(sys_get_temp_dir(), 'fms-zip-');
+        try {
+            file_put_contents($path, $this->get($share['url'].'/download')->assertOk()->streamedContent());
+            $zip = new \ZipArchive;
+            self::assertTrue($zip->open($path));
+            self::assertSame(['Collection/', 'Collection/Review/', "Collection/$suffix/", "Collection/$suffix-2/"],
+                array_map($zip->getNameIndex(...), range(0, $zip->numFiles - 1)));
+            $zip->close();
+        } finally {
+            unlink($path);
+        }
     }
 
     public function test_archives_stream_nested_folders_and_enforce_download_permission(): void
@@ -303,6 +567,38 @@ final class SharingTest extends TestCase
         $this->getJson($share['url'].'/entries/'.$other.'/preview')->assertNotFound();
         $this->getJson($share['url'].'/entries/'.$file.'/download')->assertForbidden();
         $this->get($listing['previewUrl'].'?download=1', ['Range' => 'bytes=0-3'])->assertStatus(206)->assertHeader('Content-Type', 'image/webp')->assertStreamedContent('RIFF');
+    }
+
+    public function test_shared_ancestry_uses_one_query_for_a_deep_tree_and_rejects_a_trashed_parent(): void
+    {
+        $workspace = $this->workspace();
+        $scope = DB::table('fms_workspaces')->where('public_id', $workspace)->first();
+        $parent = null;
+        $parents = [];
+        foreach (range(1, 32) as $depth) {
+            $name = 'Folder '.$depth;
+            $parent = DB::table('fms_entries')->insertGetId([
+                'workspace_id' => $scope->id, 'public_id' => (string) Str::ulid(), 'kind' => 'folder', 'sort_group' => 0,
+                'parent_id' => $parent, 'parent_scope' => $parent ?? 0, 'name' => $name, 'normalized_name' => strtolower($name),
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $parents[] = $parent;
+        }
+        $entry = DB::table('fms_entries')->where('id', $parent)->first();
+        $principal = Principal::fromUser($this->app['auth']->user());
+        $path = [];
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            self::assertSame([$entry], app(Shares::class)->accessible($scope, $principal, [$entry], [$parents[0]], $path));
+            self::assertCount(1, DB::getQueryLog());
+        } finally {
+            DB::disableQueryLog();
+        }
+        self::assertCount(32, $path);
+
+        DB::table('fms_entries')->where('id', $parents[15])->update(['trashed_at' => now()]);
+        self::assertSame([], app(Shares::class)->accessible($scope, $principal, [$entry], [$parents[0]]));
     }
 
     public function test_password_grants_are_limited_to_one_revision_and_rotation_revokes_the_old_link(): void
@@ -638,7 +934,8 @@ final class SharingTest extends TestCase
         $this->getJson($url.'/entries')->assertForbidden();
         $this->actingAs(new ShareEmailFixture(['id' => 'guest', 'email' => 'Guest@example.test', 'verified' => true]));
         $this->getJson($url.'/entries')->assertOk()->assertJsonCount(1, 'items');
-        $this->post($url.'/comments', ['body' => 'Looks good'])->assertRedirect($url);
+        $this->post($url.'/comments', ['body' => 'Looks good'])->assertNotFound();
+        $this->postJson($url.'/entries/'.$file.'/comments', ['body' => 'Looks good'])->assertCreated();
         $this->postJson($url.'/entries/'.$other.'/rename', ['name' => 'illegal.png', 'revision' => 1])->assertNotFound();
         $revision = DB::table('fms_entries')->where('public_id', $file)->value('revision');
         $this->post($url.'/entries/'.$file.'/rename', ['name' => 'approved.png', 'revision' => $revision])->assertRedirect($url);
@@ -673,10 +970,9 @@ final class SharingTest extends TestCase
         $oldVersion = DB::table('fms_asset_versions')->where('id', $review['reviewVersionId'])->first();
         $oldEntry = DB::table('fms_entries')->where('public_id', $entry)->first();
         $workspaceRow = DB::table('fms_workspaces')->where('public_id', $workspace)->first();
-        app(\UseFlex\MediaStudio\Processing\EditedVersionRetention::class)->retire($workspaceRow, $oldEntry, $oldVersion);
+        app(EditedVersionRetention::class)->retire($workspaceRow, $oldEntry, $oldVersion);
         $this->artisan('media-studio:edited-versions:maintain')->assertSuccessful();
         $this->assertDatabaseHas('fms_asset_versions', ['id' => $review['reviewVersionId']]);
-
 
         config()->set('media-studio.principals.invitee', ShareEmailFixture::class);
         $this->actingAs(new ShareEmailFixture(['id' => 'guest', 'email' => 'different@example.test', 'verified' => true]));
@@ -728,7 +1024,48 @@ final class SharingTest extends TestCase
         $enabled = $this->share($source, [$file], ['visibility' => 'publish', 'allowDownload' => true, 'allowCopy' => true]);
         $this->get($enabled['url'])->assertOk()->assertSee('Copy to Studio');
         $this->post($enabled['url'].'/entries/'.$file.'/copy', ['workspace' => $target])->assertRedirect($enabled['url']);
-        $this->getJson($this->url($target))->assertOk()->assertJsonPath('items.0.name', 'copy.png');
+        $this->post($enabled['url'].'/entries/'.$file.'/copy', ['workspace' => $target])->assertRedirect($enabled['url']);
+        $this->getJson($this->url($target))->assertOk()->assertJsonCount(1, 'items')->assertJsonPath('items.0.name', 'copy.png');
+    }
+
+    public function test_published_copy_rejects_modified_source_bytes_even_at_the_same_size(): void
+    {
+        $source = $this->workspace();
+        $target = $this->workspace('Destination');
+        $file = $this->file($source, 'copy.png');
+        $share = $this->share($source, [$file], ['visibility' => 'publish', 'allowDownload' => true, 'allowCopy' => true]);
+        $version = DB::table('fms_asset_versions as v')->join('fms_entries as e', 'e.id', '=', 'v.entry_id')
+            ->where('e.public_id', $file)->first(['v.disk', 'v.object_key']);
+        $disk = Storage::disk($version->disk);
+        $bytes = $disk->get($version->object_key);
+        $bytes[strlen($bytes) - 1] = chr(ord($bytes[strlen($bytes) - 1]) ^ 1);
+        $disk->put($version->object_key, $bytes);
+
+        $this->postJson($share['url'].'/entries/'.$file.'/copy', ['workspace' => $target])->assertConflict();
+        $this->getJson($this->url($target))->assertOk()->assertJsonCount(0, 'items');
+    }
+
+    public function test_legacy_share_cleanup_rechecks_entries_restored_after_candidate_selection(): void
+    {
+        $workspace = $this->workspace();
+        $restored = $this->file($workspace, 'restored.png');
+        $trashed = $this->file($workspace, 'trashed.png');
+        $restoredLink = $this->share($workspace, [$restored]);
+        $trashedLink = $this->share($workspace, [$trashed]);
+        DB::table('fms_entries')->whereIn('public_id', [$restored, $trashed])->update(['trashed_at' => now()]);
+        $restoredDuringCleanup = false;
+        DB::listen(static function ($query) use ($restored, &$restoredDuringCleanup): void {
+            if (! $restoredDuringCleanup && str_starts_with($query->sql, 'select "id", "workspace_id" from "fms_shares" where exists')) {
+                $restoredDuringCleanup = true;
+                DB::table('fms_entries')->where('public_id', $restored)->update(['trashed_at' => null]);
+            }
+        });
+
+        app(TrashShares::class)->removeLegacy();
+
+        self::assertTrue($restoredDuringCleanup);
+        $this->get($restoredLink['url'])->assertOk();
+        $this->get($trashedLink['url'])->assertNotFound();
     }
 
     private function share(string $workspace, array $ids, array $options = []): array
@@ -736,9 +1073,9 @@ final class SharingTest extends TestCase
         return $this->postJson($this->url($workspace, 'shares'), ['title' => 'Brand images', 'entryIds' => $ids, ...$options])->assertCreated()->json();
     }
 
-    private function folder(string $workspace, string $name): string
+    private function folder(string $workspace, string $name, ?string $parent = null): string
     {
-        return $this->postJson($this->url($workspace, 'folders'), ['name' => $name])->assertCreated()->json('id');
+        return $this->postJson($this->url($workspace, 'folders'), ['name' => $name, 'parent' => $parent])->assertCreated()->json('id');
     }
 
     private function file(string $workspace, string $name, ?string $parent = null): string

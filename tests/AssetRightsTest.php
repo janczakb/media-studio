@@ -26,6 +26,11 @@ final class AssetRightsTest extends TestCase
 
         $this->travel(61)->minutes();
         $this->get($embed)->assertForbidden();
+        $this->head($embed)->assertForbidden();
+        $this->withHeader('Idempotency-Key', 'expired-license-copy')->postJson($entry.'/duplicate-file', [
+            'name' => 'Expired copy.png', 'revision' => 2,
+        ])->assertForbidden();
+        $this->assertDatabaseCount('fms_entries', 1);
         $this->get($share.'/entries/'.$file['id'].'/preview')->assertForbidden();
         $this->get($share.'/entries/'.$file['id'].'/download')->assertForbidden();
         $this->postJson($this->url($workspace, 'shares'), ['title' => 'Public', 'entryIds' => [$file['id']], 'visibility' => 'publish'])->assertForbidden();

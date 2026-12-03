@@ -91,6 +91,15 @@ final class MediaStudioServiceProvider extends ServiceProvider
     public function boot(): void
     {
         app(EncryptionProfiles::class)->configure();
+        if (config('media-studio.administration.enabled') === true) {
+            $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
+                $schedule->call(\UseFlex\MediaStudio\Administration\Reports::heartbeat(...))->name('media-studio:administration-heartbeat')->everyMinute();
+                $schedule->call(app(\UseFlex\MediaStudio\Administration\RenditionBatches::class)->advance(...))->name('media-studio:administration-renditions')->everyMinute()->withoutOverlapping(10);
+                $schedule->call(\UseFlex\MediaStudio\Administration\Reports::recordDaily(...))->name('media-studio:administration-trends')->hourly()->withoutOverlapping(10);
+                $schedule->call(app(\UseFlex\MediaStudio\Administration\StorageCheck::class)->scheduled(...))->name('media-studio:administration-storage')->everyMinute()->withoutOverlapping(10);
+                $schedule->call(\UseFlex\MediaStudio\Administration\Reports::probe(...))->name('media-studio:administration-probes')->everyFiveMinutes()->withoutOverlapping(10);
+            });
+        }
         Storage::extend('fms-s3-native', static fn ($app, array $config) => NativeS3Encryption::make($app, $config));
         Storage::extend('fms-encrypted', static fn ($app, array $config) => EncryptedDisks::make($app, $config));
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'media-studio');

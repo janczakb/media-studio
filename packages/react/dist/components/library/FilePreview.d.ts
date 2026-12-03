@@ -1,9 +1,10 @@
-import type { BrowseQuery, Entry, MediaReference, StudioOptions } from '../../contracts';
+import type { BrowseQuery, Entry, EntryDetails, MediaReference, StudioOptions } from '../../contracts';
 import { type Messages } from '../../ui';
 import { type EntryActionHandlers } from './EntryActions';
 import { type ToggleFavorite } from './FavoriteButton';
 export interface PreviewAnchor {
     entry: Entry;
+    details?: EntryDetails;
     rect: DOMRect | null;
     source: HTMLImageElement | null;
 }

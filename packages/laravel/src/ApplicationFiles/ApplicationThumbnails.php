@@ -126,6 +126,10 @@ final class ApplicationThumbnails
         try {
             $profile = ApplicationThumbnailProfile::configured();
             $original = $this->authorizedOriginal($job, $profile);
+            $expected = (int) $original->size_bytes;
+            if ($expected < 1 || $expected > $profile->sourceBytes) {
+                throw new RuntimeException('Thumbnail source exceeded its byte limit.');
+            }
             $input = tmpfile();
             $output = tmpfile();
             if (! is_resource($input) || ! is_resource($output)) {
@@ -136,11 +140,11 @@ final class ApplicationThumbnails
                 throw new RuntimeException('Could not open thumbnail source.');
             }
             try {
-                $bytes = stream_copy_to_stream($stream, $input, $profile->sourceBytes + 1);
+                $bytes = stream_copy_to_stream($stream, $input, $expected + 1);
             } finally {
                 fclose($stream);
             }
-            if ($bytes === false || $bytes > $profile->sourceBytes || $bytes !== (int) $original->size_bytes) {
+            if ($bytes !== $expected) {
                 throw new RuntimeException('Thumbnail source changed or exceeded its byte limit.');
             }
             $renderer = $this->renderer($profile, $original->mime_type);

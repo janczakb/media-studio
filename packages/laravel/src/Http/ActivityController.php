@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace UseFlex\MediaStudio\Http;
 
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -45,17 +46,24 @@ final class ActivityController
             ->when($unread, fn ($q) => $q->whereNull('n.read_at'))->orderByDesc('n.id')
             ->cursorPaginate((int) ($data['limit'] ?? 60), ['n.id', 'n.public_id', 'n.read_at', 'n.created_at', 'a.event', 'a.name', 'a.entry_public_id', 'a.actor_type', 'a.actor_id', 'a.actor_key'], 'cursor', $codec->decode($data['cursor'] ?? null));
 
-        $own = app(config('media-studio.member_profiles.resolver', AttributeMemberProfileResolver::class))->resolve($request->user());
-        $profiles = [$principal->key() => ['name' => $own['name'], 'avatarUrl' => $own['avatarUrl']]];
-        foreach (array_unique(array_column($page->items(), 'actor_type')) as $type) {
+        $profileResolver = app(config('media-studio.member_profiles.resolver', AttributeMemberProfileResolver::class));
+        $own = $profileResolver->resolve($request->user());
+        $ownKey = $principal->key();
+        $profiles = [$ownKey => ['name' => $own['name'], 'avatarUrl' => $own['avatarUrl']]];
+        $byType = [];
+        foreach ($page->items() as $item) {
+            if ($item->actor_key !== $ownKey) {
+                $byType[$item->actor_type][] = $item->actor_id;
+            }
+        }
+        foreach ($byType as $type => $ids) {
             $class = config('media-studio.principals.'.$type);
-            if (! is_string($class) || ! is_subclass_of($class, Model::class)) {
+            if (! is_string($class) || ! is_subclass_of($class, Model::class) || ! is_subclass_of($class, Authenticatable::class)) {
                 continue;
             }
-            $ids = array_map(fn ($r) => $r->actor_id, array_filter($page->items(), fn ($r) => $r->actor_type === $type));
             $model = new $class;
-            foreach ($model->newQuery()->whereIn($model->getAuthIdentifierName(), $ids)->get() as $actor) {
-                $profile = app(config('media-studio.member_profiles.resolver', AttributeMemberProfileResolver::class))->resolve($actor);
+            foreach ($model->newQuery()->whereIn($model->getAuthIdentifierName(), array_values(array_unique($ids)))->get() as $actor) {
+                $profile = $profileResolver->resolve($actor);
                 $profiles[Principal::fromUser($actor)->key()] = ['name' => $profile['name'], 'avatarUrl' => $profile['avatarUrl']];
             }
         }
@@ -90,7 +98,7 @@ final class ActivityController
         $query->update(['read_at' => $readAt]);
         app(InboxSummary::class)->forget((int) $resolved->id, $principal);
 
-        return response()->json(['id' => $notification, 'readAt' => $readAt?->toIso8601String()]);
+        return response()->json(['id' => $notification, 'readAt' => $readAt?->toIso8601String()])->header('Cache-Control', 'private, no-store');
     }
 
     public function readAll(Request $request, string $workspace): JsonResponse
@@ -100,12 +108,15 @@ final class ActivityController
         $resolved = $this->access->resolve($principal, $workspace);
         $data = $request->validate(['beforeId' => ['nullable', 'ulid']]);
         $query = DB::table('fms_notifications')->where('workspace_id', $resolved->id)->where('principal_key', $principal->key());
-        $cutoff = isset($data['beforeId']) ? (clone $query)->where('public_id', $data['beforeId'])->value('id') : $query->max('id');
-        abort_if(isset($data['beforeId']) && $cutoff === null, 404);
-        $changed = $cutoff === null ? 0 : $query->where('id', '<=', $cutoff)->whereNull('read_at')->update(['read_at' => now()]);
+        if (isset($data['beforeId'])) {
+            $cutoff = (clone $query)->where('public_id', $data['beforeId'])->value('id');
+            abort_if($cutoff === null, 404);
+            $query->where('id', '<=', $cutoff);
+        }
+        $changed = $query->whereNull('read_at')->update(['read_at' => now()]);
 
         app(InboxSummary::class)->forget((int) $resolved->id, $principal);
 
-        return response()->json(['updated' => $changed, 'unreadCount' => app(InboxSummary::class)->count((int) $resolved->id, $principal)]);
+        return response()->json(['updated' => $changed, 'unreadCount' => app(InboxSummary::class)->count((int) $resolved->id, $principal)])->header('Cache-Control', 'private, no-store');
     }
 }

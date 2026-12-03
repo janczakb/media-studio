@@ -26,17 +26,22 @@ final class Entries
         return (int) $row->id;
     }
 
-    public function resolve(int $workspaceId, string $publicId): object
+    public function resolve(int $workspaceId, string $publicId, bool $includeAssetExpiry = false): object
     {
-        $row = DB::table('fms_entries')->where('workspace_id', $workspaceId)->where('public_id', $publicId)->first();
+        $query = DB::table('fms_entries')->where('workspace_id', $workspaceId)->where('public_id', $publicId);
+        if ($includeAssetExpiry) {
+            $query->select('fms_entries.*')->selectSub(AssetRights::expiryForEntryQuery(), 'asset_expiry');
+        }
+        $row = $query->first();
         abort_if($row === null, 404);
 
         return $row;
     }
 
     /** @return array<string, mixed> */
-    public function card(object $entry): array
+    public function card(object $entry, ?string $workspace = null): array
     {
+        $workspace ??= $entry->workspace_public_id ?? null;
         $document = ! in_array($entry->media_type, ['image', 'video'], true);
         $thumbnailState = $entry->thumbnail_state ?? 'none';
         if ($document && (! config('media-studio.processing.document_thumbnails.serve_existing', true) || (! config('media-studio.processing.document_thumbnails.enabled', false) && $thumbnailState !== 'ready'))) {
@@ -63,10 +68,10 @@ final class Entries
             'height' => isset($entry->height) ? (int) $entry->height : null,
             'previewState' => $entry->preview_state ?? 'none',
             'previewUrl' => ($entry->preview_state ?? null) === 'ready' && $entry->preview_version_id === $entry->current_version_id
-                ? ApiUrl::to('workspaces/'.$entry->workspace_public_id.'/entries/'.$entry->public_id.'/preview?v='.$entry->current_version_id.'&r='.substr(hash('sha256', (string) ($entry->preview_key ?? '')), 0, 16)) : null,
+                ? ApiUrl::to('workspaces/'.$workspace.'/entries/'.$entry->public_id.'/preview?v='.$entry->current_version_id.'&r='.substr(hash('sha256', (string) ($entry->preview_key ?? '')), 0, 16)) : null,
             'thumbnailState' => $thumbnailState,
             'thumbnailUrl' => (($entry->media_type === 'image' || $entry->media_type === 'video') || config('media-studio.processing.document_thumbnails.serve_existing', true)) && ($entry->thumbnail_state ?? null) === 'ready' && $entry->thumbnail_version_id === $entry->current_version_id
-                ? ApiUrl::to('workspaces/'.$entry->workspace_public_id.'/entries/'.$entry->public_id.'/thumbnail?v='.$entry->current_version_id.'&r='.substr(hash('sha256', (string) ($entry->thumbnail_key ?? '')), 0, 16)) : null,
+                ? ApiUrl::to('workspaces/'.$workspace.'/entries/'.$entry->public_id.'/thumbnail?v='.$entry->current_version_id.'&r='.substr(hash('sha256', (string) ($entry->thumbnail_key ?? '')), 0, 16)) : null,
         ];
     }
 

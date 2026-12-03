@@ -26,7 +26,10 @@ final class ApiAccessController
         $loadUsage = static fn () => DB::table('fms_api_usage as u')->join('fms_api_tokens as t', 't.id', '=', 'u.token_id')
             ->where('t.workspace_id', $w->id)->where('t.principal_key', $principal->key())->where('u.day', '>=', $days->toDateString())
             ->selectRaw('u.day, SUM(u.requests) as requests, SUM(u.successes) as successes, SUM(u.client_errors) as client_errors, SUM(u.server_errors) as server_errors, SUM(u.duration_ms) as duration_ms')->groupBy('u.day')->get()->keyBy('day');
-        $cacheKey = (string) config('media-studio.cache.prefix', 'fms').':api-usage:'.hash('sha256', json_encode([$w->id, $principal->key(), app(WorkspaceAccess::class)->tenant($principal)?->key(), $days->toDateString()], JSON_THROW_ON_ERROR));
+        $cacheKey = (string) config('media-studio.cache.prefix', 'fms').':api-usage:'.hash('sha256', json_encode([
+            config('app.key'), DB::connection()->getName(), DB::connection()->getDatabaseName(),
+            $w->id, $w->tenant_key, $principal->key(), $days->toDateString(),
+        ], JSON_THROW_ON_ERROR));
         $usage = $cacheSeconds === 0 ? $loadUsage() : Cache::store(config('media-studio.cache.store'))->remember($cacheKey, $cacheSeconds, $loadUsage);
         $series = [];
         for ($i = 0; $i < 30; $i++) {
@@ -55,9 +58,9 @@ final class ApiAccessController
     {
         $principal = Principal::fromUser($request->user());
         $w = app(WorkspaceAccess::class)->resolve($principal, $workspace, write: true);
-        $row = DB::table('fms_api_tokens')->where('workspace_id', $w->id)->where('principal_key', $principal->key())->where('public_id', $token)->first();
-        abort_if($row === null, 404);
-        DB::table('fms_api_tokens')->where('id', $row->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
+        $query = DB::table('fms_api_tokens')->where('workspace_id', $w->id)->where('principal_key', $principal->key())->where('public_id', $token);
+        $revoked = (clone $query)->whereNull('revoked_at')->update(['revoked_at' => now()]);
+        abort_if($revoked === 0 && ! $query->exists(), 404);
 
         return response()->json(['revoked' => true])->header('Cache-Control', 'private, no-store');
     }

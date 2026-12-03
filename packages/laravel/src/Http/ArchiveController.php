@@ -37,15 +37,26 @@ final class ArchiveController
         abort_unless(config('media-studio.downloads.background_enabled', false), 404);
         $data = $request->validate(['entries' => ['required', 'array', 'list', 'min:1', 'max:100'], 'entries.*' => ['required', 'ulid', 'distinct']]);
         $principal = Principal::fromUser($request->user());
-        $w = $access->resolve($principal, $workspace);
-        $rows = DB::table('fms_entries')->where('workspace_id', $w->id)->whereIn('public_id', $data['entries'])->whereNull('trashed_at')->get()->all();
-        abort_unless(count($rows) === count($data['entries']) && count($shares->accessible($w, $principal, $rows)) === count($rows), 404);
         $id = (string) Str::ulid();
-        DB::table('fms_archive_jobs')->insert(['id' => $id, 'workspace_id' => $w->id, 'principal_type' => $principal->type,
-            'principal_id' => $principal->id, 'principal_key' => $principal->key(), 'entries' => json_encode($data['entries'], JSON_THROW_ON_ERROR),
-            'state' => 'queued', 'disk' => config('media-studio.downloads.background_disk', 'local'),
-            'expires_at' => now()->addHours(max(1, min(168, (int) config('media-studio.downloads.background_ttl_hours', 24)))),
-            'created_at' => now(), 'updated_at' => now()]);
+        DB::transaction(function () use ($access, $principal, $workspace, $data, $shares, $id): void {
+            $w = $access->resolve($principal, $workspace, lock: true);
+            abort_if($w->retirement_id !== null || $w->encryption_operation !== null, 423, 'This workspace is temporarily locked.');
+            $rows = DB::table('fms_entries')->where('workspace_id', $w->id)->whereIn('public_id', $data['entries'])->whereNull('trashed_at')->get()->all();
+            abort_unless(count($rows) === count($data['entries']) && count($shares->accessible($w, $principal, $rows)) === count($rows), 404);
+            $jobs = DB::table('fms_archive_jobs')->where('workspace_id', $w->id)->where('principal_key', $principal->key())
+                ->whereNull('share_id')->where('expires_at', '>', now())
+                ->selectRaw('COUNT(*) AS total, SUM(CASE WHEN state IN (?, ?) THEN 1 ELSE 0 END) AS pending', ['queued', 'processing'])
+                ->first();
+            abort_if((int) $jobs->pending >= 3 || (int) $jobs->total >= 20, 429, 'Too many prepared archive requests for this workspace.');
+            DB::table('fms_archive_jobs')->insert([
+                'id' => $id, 'workspace_id' => $w->id, 'principal_type' => $principal->type,
+                'principal_id' => $principal->id, 'principal_key' => $principal->key(),
+                'entries' => json_encode($data['entries'], JSON_THROW_ON_ERROR), 'state' => 'queued',
+                'disk' => config('media-studio.downloads.background_disk', 'local'),
+                'expires_at' => now()->addHours(max(1, min(168, (int) config('media-studio.downloads.background_ttl_hours', 24)))),
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }, 3);
         $job = new PrepareArchive($id);
         $job->onConnection(config('media-studio.downloads.connection'))->onQueue(config('media-studio.downloads.queue'));
         try {

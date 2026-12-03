@@ -29,7 +29,7 @@ final class AnalysisImage
         };
         $input = Storage::disk($version->disk)->readStream($version->object_key);
         try {
-            return (new AnalysisEngine($renderer, $maxBytes, $maxPixels))->prepare($input, (string) $version->sha256);
+            return (new AnalysisEngine($renderer, $maxBytes, $maxPixels))->prepare($input, (string) $version->sha256, (int) $version->size_bytes);
         } finally {
             if (is_resource($input)) {
                 fclose($input);

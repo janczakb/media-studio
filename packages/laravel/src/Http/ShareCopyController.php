@@ -13,6 +13,7 @@ use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Access\StudioPermissions;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
+use UseFlex\MediaStudio\Library\CopiedOriginal;
 use UseFlex\MediaStudio\Library\UploadAsset;
 use UseFlex\MediaStudio\Sharing\Shares;
 
@@ -35,7 +36,7 @@ final class ShareCopyController
         $row = $shares->entry($share, $source, $owner, $entry);
         abort_unless($row->kind === 'file' && $row->source_kind === 'managed' && $row->current_version_id, 404);
         $version = DB::table('fms_asset_versions')->where('id', $row->current_version_id)->where('entry_id', $row->id)->first();
-        abort_unless($version, 404);
+        abort_unless($version && is_string($version->sha256), 404);
         $maximum = max(1, (int) config('media-studio.upload.max_kilobytes', 25600)) * 1024;
         abort_if($version->size_bytes > $maximum, 422, 'This file exceeds the copy size limit.');
         app(SourcePolicy::class)->original($source, $owner, $row);
@@ -45,7 +46,7 @@ final class ShareCopyController
             $stream = Storage::disk($version->disk)->readStream($version->object_key);
             abort_unless(is_resource($stream), 404);
             try {
-                $bytes = stream_copy_to_stream($stream, $temp, $maximum + 1);
+                $bytes = stream_copy_to_stream($stream, $temp, (int) $version->size_bytes + 1);
             } finally {
                 fclose($stream);
             }
@@ -59,7 +60,11 @@ final class ShareCopyController
                     abort_unless($current->allow_copy && $current->allow_download, 403);
                     $row = $shares->entry($current, $workspace, $principal, $entry);
                     abort_unless($row->current_version_id === $version->id, 409);
-                }, workspaceResolver: $destination);
+                },
+                workspaceResolver: $destination,
+                // The share's idempotency key already identifies this source version.
+                copySource: new CopiedOriginal($version->id, $version->sha256, versionInFingerprint: false),
+            );
         } finally {
             fclose($temp);
         }

@@ -35,7 +35,9 @@ final class DatabaseEncryptionMigration
     {
         $this->requireEnabled();
         $limit = min(100, max(1, $limit));
-        $deadline = microtime(true) + min(15, max(1, $seconds));
+        $deadline = hrtime(true) + min(15, max(1, $seconds)) * 1_000_000_000;
+        $available = [];
+        $tables = array_keys(self::IDENTITIES);
         $lease = bin2hex(random_bytes(16));
         $claimed = DB::table('fms_encryption_operations')->where('id', $id)->where('kind', 'database')->where('state', '!=', 'completed')
             ->where(fn ($q) => $q->whereNull('lease_until')->orWhere('lease_until', '<', now()))
@@ -44,8 +46,8 @@ final class DatabaseEncryptionMigration
             return DB::table('fms_encryption_operations')->where('id', $id)->where('kind', 'database')->firstOrFail();
         }
         try {
-            for ($processed = 0; $processed < $limit && microtime(true) < $deadline; $processed++) {
-                $more = DB::transaction(function () use ($id, $lease): bool {
+            for ($processed = 0; $processed < $limit && hrtime(true) < $deadline; $processed++) {
+                $more = DB::transaction(function () use ($id, $lease, $tables, &$available): bool {
                     $operation = DB::table('fms_encryption_operations')->where('id', $id)->lockForUpdate()->firstOrFail();
                     if ($operation->lease !== $lease || strtotime($operation->lease_until) <= time()) {
                         throw new EncryptionFailure('Migration lease was lost.');
@@ -54,9 +56,9 @@ final class DatabaseEncryptionMigration
                         throw new EncryptionFailure('Migration key configuration changed.');
                     }
                     $checkpoint = json_decode($operation->checkpoint, true, flags: JSON_THROW_ON_ERROR);
-                    $tables = array_keys(self::IDENTITIES);
                     while (($table = $tables[$checkpoint['table']] ?? null) !== null) {
-                        if (! Schema::hasTable($table)) {
+                        $available[$table] ??= Schema::hasTable($table);
+                        if (! $available[$table]) {
                             $checkpoint = ['table' => $checkpoint['table'] + 1, 'after' => null];
 
                             continue;
@@ -78,7 +80,10 @@ final class DatabaseEncryptionMigration
                         foreach ($columns as $column) {
                             $query->orderBy($column);
                         }
-                        $row = $query->lockForUpdate()->first();
+                        $fields = $table === 'fms_ai_conversations'
+                            ? ['title', 'encrypted_title', 'workspace_id', 'principal_key']
+                            : DatabasePayloads::FIELDS[$table];
+                        $row = $query->lockForUpdate()->first([...$columns, ...$fields]);
                         if ($row === null) {
                             $checkpoint = ['table' => $checkpoint['table'] + 1, 'after' => null];
 

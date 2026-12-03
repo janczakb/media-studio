@@ -70,6 +70,10 @@ final class DeliveryTest extends TestCase
         $rendition = DB::table('fms_renditions')->where('preset', 'thumbnail-v1')->first();
         $path = $this->url($workspace, 'entries/'.$file['id'].'/versions/'.$rendition->version_id.'/renditions/thumbnail-v1');
         $this->get($path)->assertStatus(307);
+        $this->head($path)->assertOk()->assertHeaderMissing('Location')->assertHeader('Content-Type', 'image/webp');
+        Gate::define('studio.files.download', static fn (): bool => false);
+        $this->get($path.'?download=1')->assertForbidden();
+        $this->get($path)->assertStatus(307);
         config()->set('media-studio.delivery.presets.thumbnail-v1', 'server');
         $this->get($path)->assertOk()->assertHeader('Content-Type', 'image/webp');
         $this->app['auth']->forgetGuards();

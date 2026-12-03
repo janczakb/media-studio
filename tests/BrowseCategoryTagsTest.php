@@ -107,6 +107,28 @@ final class BrowseCategoryTagsTest extends TestCase
         $this->assertNotEmpty($page->json('items'));
     }
 
+    public function test_full_tag_save_uses_batch_queries_and_keeps_numeric_labels_distinct(): void
+    {
+        $workspace = $this->workspace();
+        $entry = $this->entry($workspace, 'catalog.jpg');
+        $tags = array_map(fn (int $number): array => ['name' => (string) $number, 'locale' => 'en'], range(1, 31));
+        $tags[] = ['name' => '007', 'locale' => 'en'];
+
+        DB::enableQueryLog();
+        try {
+            $saved = $this->assign($workspace, $entry, $tags)->assertOk()->assertJsonCount(32, 'tags')->json('tags');
+            $statements = array_column(DB::getQueryLog(), 'query');
+        } finally {
+            DB::disableQueryLog();
+        }
+        $this->assertCount(4, array_filter($statements, fn (string $sql): bool => str_contains($sql, '"fms_tags"')));
+        $this->assertContains('7', array_column($saved, 'label'));
+        $this->assertContains('007', array_column($saved, 'label'));
+        $selected = array_map(fn (array $tag): array => ['id' => $tag['id']], $saved);
+        $this->assign($workspace, $entry, $selected, 2)->assertOk()->assertJsonPath('tags', $saved);
+        $this->assign($workspace, $entry, [], 3)->assertOk()->assertJsonCount(0, 'tags');
+    }
+
     public function test_revoked_external_source_tags_never_escape_through_suggestions(): void
     {
         Schema::create('source_media', function ($table): void {

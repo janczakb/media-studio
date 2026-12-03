@@ -56,3 +56,10 @@ paginated in the database. Provider requests use a rolling window of at most 58
 recent historical messages within a 64KiB prompt/history budget. Older content can
 be absent from a model request; this is not unlimited model memory or automatic
 conversation summarization.
+
+### Interrupted responses
+
+Studio keeps the latest saved portion of an interrupted response in the conversation.
+Maintenance checks the run's latest activity before marking it as timed out. A run
+that has resumed stays active, and repeated cleanup cannot add the same partial
+response twice.

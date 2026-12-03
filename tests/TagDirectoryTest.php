@@ -29,4 +29,29 @@ final class TagDirectoryTest extends TestCase
         $this->getJson($this->url($workspace, 'tags').'?search=be')->assertOk()->assertJsonCount(0, 'items');
         $this->actingAs(new GenericUser(['id' => 'other-user']))->getJson($this->url($workspace, 'tags'))->assertNotFound();
     }
+    public function test_popular_managed_tags_do_not_repeat_across_pages(): void
+    {
+        $workspace = $this->workspace();
+        $workspaceId = DB::table('fms_workspaces')->where('public_id', $workspace)->value('id');
+        $alpha = DB::table('fms_tags')->insertGetId(['workspace_id' => $workspaceId, 'public_id' => (string) Str::ulid(),
+            'locale' => 'en', 'name' => 'Alpha', 'normalized_name' => 'alpha']);
+        $beta = DB::table('fms_tags')->insertGetId(['workspace_id' => $workspaceId, 'public_id' => (string) Str::ulid(),
+            'locale' => 'en', 'name' => 'Beta', 'normalized_name' => 'beta']);
+        $orphan = DB::table('fms_tags')->insertGetId(['workspace_id' => $workspaceId, 'public_id' => (string) Str::ulid(),
+            'locale' => 'en', 'name' => 'Archived', 'normalized_name' => 'archived']);
+        foreach (range(1, 65) as $number) {
+            $id = DB::table('fms_entries')->insertGetId(['workspace_id' => $workspaceId, 'public_id' => (string) Str::ulid(),
+                'kind' => 'file', 'sort_group' => 1, 'name' => 'File '.$number, 'normalized_name' => 'file '.$number,
+                'created_at' => now(), 'updated_at' => now(), 'trashed_at' => $number === 65 ? now() : null]);
+            DB::table('fms_entry_tags')->insert(['entry_id' => $id, 'tag_id' => match ($number) { 64 => $beta, 65 => $orphan, default => $alpha }]);
+        }
+        foreach (['tags' => [], 'filter-options' => ['kind' => 'tags']] as $endpoint => $params) {
+            $base = $this->url($workspace, $endpoint).'?';
+            $first = $this->getJson($base.http_build_query([...$params, 'limit' => 1]))->assertOk()
+                ->assertJsonPath('items.0.label', 'Alpha');
+            $this->getJson($base.http_build_query([...$params, 'limit' => 1, 'cursor' => $first->json('nextCursor')]))
+                ->assertOk()->assertJsonPath('items.0.label', 'Beta')->assertJsonPath('hasMore', false);
+        }
+    }
+
 }

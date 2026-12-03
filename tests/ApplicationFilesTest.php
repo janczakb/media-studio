@@ -187,6 +187,8 @@ final class ApplicationFilesTest extends TestCase
         foreach ($folders as $folder) {
             $page = $this->getJson(self::BASE.'/catalog?parent='.$folder['id'])->assertOk()->assertJsonCount(1, 'items');
             $this->assertSame($folder['sourceKey'], $page->json('items.0.sourceKey'));
+            $this->getJson(self::BASE.'/catalog/entries/'.$page->json('items.0.id'))->assertOk()
+                ->assertJsonPath('parentId', $folder['id'])->assertJsonPath('parentName', $folder['name']);
         }
         $this->getJson(self::BASE.'/catalog?source=documents')->assertOk()->assertJsonCount(2, 'items');
         $this->getJson(self::BASE.'/catalog?source=avatars&search=USER')->assertOk()->assertJsonCount(1, 'items');

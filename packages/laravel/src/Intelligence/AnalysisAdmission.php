@@ -24,8 +24,14 @@ final class AnalysisAdmission
         if ($maximum < 1 || $maximum > 10000) {
             throw new \LogicException('Invalid AI queue admission limit.');
         }
-        $pending = DB::table('fms_analysis_jobs as j')->join('fms_entries as e', 'e.id', '=', 'j.entry_id')->where('e.workspace_id', $workspace->id)->whereIn('j.state', ['queued', 'running'])->limit($maximum)->pluck('j.version_id');
-        if (count($pending) >= $maximum || ($entry->size_bytes ?? PHP_INT_MAX) > (int) config($entry->media_type === 'video' ? 'media-studio.intelligence.video.max_source_bytes' : 'media-studio.intelligence.max_source_bytes', 10485760)) {
+        $sizeLimit = (int) config($entry->media_type === 'video' ? 'media-studio.intelligence.video.max_source_bytes' : 'media-studio.intelligence.max_source_bytes', 10485760);
+        if (($entry->size_bytes ?? PHP_INT_MAX) > $sizeLimit) {
+            return;
+        }
+        $full = DB::table('fms_analysis_jobs as j')->join('fms_entries as e', 'e.id', '=', 'j.entry_id')
+            ->where('e.workspace_id', $workspace->id)->whereIn('j.state', ['queued', 'running'])
+            ->offset($maximum - 1)->limit(1)->exists();
+        if ($full) {
             return;
         }
         $tenant = TenantIdentity::fromWorkspace($workspace);
@@ -37,7 +43,7 @@ final class AnalysisAdmission
                 try {
                     app(Dispatcher::class)->dispatch($job);
                 } catch (\Throwable) {
-                    DB::table('fms_analysis_jobs')->where('version_id', $entry->current_version_id)->update(['state' => 'dispatch_failed', 'updated_at' => now()]);
+                    DB::table('fms_analysis_jobs')->where('version_id', $entry->current_version_id)->where('state', 'queued')->update(['state' => 'dispatch_failed', 'updated_at' => now()]);
                 }
             });
         }

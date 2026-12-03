@@ -177,7 +177,7 @@ Examples and operational requirements: [read the guide](/processing-configuratio
 | `processing.thumbnails.max_source_bytes` | `26214400` | Maximum accepted source size in bytes for this processor. |
 | `processing.preview.enabled` | `true` | Enables this subsystem; additional provider, permission and deployment requirements still apply. |
 | `processing.preview.preset` | `"large-v1"` | Named rendition used for this role; must match a configured rendition or external mapping. |
-| `processing.native.image_execution` | `"queue"` | queue dispatches native image work; command defers it to reconcile --images. |
+| `processing.native.image_execution` | `"queue"` | `queue`, `command` or `inline`. See [execution modes](/rendition-processing#choose-how-thumbnails-run). |
 | `processing.native.enabled` | `true` | Enables native image recipe admission; may also be an application callable/class implementing the existing source policy. |
 | `processing.native.deduplicate` | `true` | Reuses compatible outputs within the native source-version batch; does not merge the whole library. |
 | `processing.native.driver` | `"auto"` | Image renderer selection: auto, gd or imagick; requires installed codec support. |
@@ -204,7 +204,10 @@ Examples and operational requirements: [read the guide](/processing-configuratio
 | `processing.renditions.large-v1.quality` | `50` | Output image quality, from 1 to 100; file size depends on the encoder and source. |
 | `processing.renditions.large-v1.avif_effort` | `3` | AVIF encoder effort; higher values trade processing time for compression. |
 | `processing.model_renditions` | `[]` | Owner-model class mappings to rendition definitions; separate from document model profiles. |
-| `processing.video.enabled` | `false` | Enables video recipe admission; requires an asynchronous processing connection. |
+| `processing.video.enabled` | `false` | Enables video recipe admission. Choose queue or command execution below. |
+| `processing.video.execution` | `"queue"` | `queue` uses an asynchronous worker. `command` allows Artisan rendering even when the default connection uses `sync`. |
+| `processing.video.connection` | `null` | Use a separate queue connection for video. Inherits `processing.connection` by default. |
+| `processing.video.queue` | `null` | Use a separate queue name for video. Inherits `processing.queue` by default. |
 | `processing.video.compress` | `false` | Creates an MP4 playback rendition; independent of poster generation. |
 | `processing.video.poster` | `true` | Creates a still-image thumbnail from the video. |
 | `processing.video.ffmpeg` | `null` | Path to the FFmpeg executable; configure FLEX_MEDIA_STUDIO_FFMPEG. |

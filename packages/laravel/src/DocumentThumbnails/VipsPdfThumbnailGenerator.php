@@ -42,7 +42,7 @@ final class VipsPdfThumbnailGenerator implements EncodedThumbnailGenerator
                 $path.'['.$saver.']',
                 (string) $profile['width'],
                 '--height='.(string) $profile['height'],
-                '--size=down',
+                '--size=both',
             ], $profile['timeout'], $path, $profile['max_raster_bytes'], 'document_vips_render_failed');
             $output = tmpfile();
             $input = fopen($path, 'rb');

@@ -2,7 +2,7 @@
 title: "Document thumbnails"
 ---
 
-Document thumbnails are optional. They create a small image for library cards without replacing the uploaded document or creating a larger preview. PDF thumbnails use the first page only. Existing image and video conversions remain independently configurable.
+Document thumbnails are optional. They create a small image for library cards without replacing the uploaded document or creating a larger preview. PDF thumbnails use the first page only. Poppler follows the visible crop box saved in the PDF. Existing image and video conversions remain independently configurable.
 
 ## Enable PDF thumbnails without a queue worker
 
@@ -31,11 +31,13 @@ Install Poppler on the machine that will generate thumbnails and configure the e
 ],
 ```
 
-Uploads record pending thumbnails and return without rendering the document. Run a bounded batch manually or through your scheduler:
+Uploads record pending thumbnails and return without rendering the document. Run a bounded batch manually or through your scheduler. If you use command mode for other file types too, the [combined command](/rendition-processing#shared-hosting-or-a-server-without-a-persistent-worker) can process them together:
 
 ```bash
 php artisan media-studio:renditions:reconcile --documents --limit=25 --max-seconds=60
 ```
+
+Automatic queue reconciliation skips command-only documents. In document mode, a failed file is reported while the batch continues with the remaining files. The command returns a failure exit code if any attempt failed.
 
 The time budget stops admission of additional work; an already running conversion has its own timeout and can finish after that budget. No thumbnail appears until a command or worker actually processes it. Library cards retain the file-type icon while waiting.
 
@@ -48,7 +50,7 @@ the backend when using the package configuration.
 | Backend | Server requirements | Processing |
 | --- | --- | --- |
 | `poppler` | Poppler `pdftoppm` and the configured PHP image encoder | First-page PNG captured with bounded stdout, then encoded to WebP/AVIF |
-| `vips` | `vips` with a PDF loader and WebP/AVIF saver | First-page thumbnail encoded directly by libvips |
+| `vips` | `vips` with a PDF loader and WebP/AVIF saver | First-page thumbnail encoded directly by libvips, including small vector page sizes |
 
 For a small installation, use `poppler`, command execution and one scheduled
 batch at a time. For a VPS, `vips` can run on the dedicated document queue.
@@ -166,7 +168,7 @@ Register it by MIME type:
 ],
 ```
 
-The raster is encoded using Studio's WebP/AVIF pipeline and stored through the same Laravel disks as other renditions. Generators must enforce their own process/network/memory constraints. A PHP timeout alone is not an OS sandbox. Run document converters in an isolated, resource-limited worker environment. The included `OfficeThumbnailGenerator` uses LibreOffice and Poppler. Enable it only on an isolated conversion worker (see below). `TextThumbnailGenerator` produces a text-only thumbnail for TXT, Markdown and HTML; it does not execute HTML or preserve its visual page layout.
+The raster is encoded using Studio's WebP/AVIF pipeline and stored through the same Laravel disks as other renditions. Generators must enforce their own process/network/memory constraints. A PHP timeout alone is not an OS sandbox. Run document converters in an isolated, resource-limited worker environment. The included `OfficeThumbnailGenerator` uses LibreOffice and Poppler within one shared rendering timeout. Enable it only on an isolated conversion worker (see below). `TextThumbnailGenerator` produces a text-only thumbnail for TXT, Markdown and HTML; it does not execute HTML or preserve its visual page layout.
 
 Profiles are recorded with the rendition. Changing configuration does not silently rewrite existing output. Use explicit backfill/refresh for existing assets.
 
@@ -185,7 +187,7 @@ php artisan media-studio:renditions:backfill WORKSPACE PRINCIPAL_TYPE PRINCIPAL_
 php artisan media-studio:renditions:backfill WORKSPACE PRINCIPAL_TYPE PRINCIPAL_ID --after=LAST_ID --limit=100 --apply
 ```
 
-The backfill command includes images as well as enabled document types. It does not scan your storage bucket. Source ownership, current versions and workspace permissions are checked again during processing. Existing source adapters and external renditions keep their own authority; the native processor does not rewrite externally owned files.
+The backfill command includes images, enabled document types and eligible managed videos. It does not scan your storage bucket. Source ownership, current versions and workspace permissions are checked again during processing. Existing source adapters and external renditions keep their own authority; the native processor does not rewrite externally owned files.
 
 ## Office documents
 
@@ -207,11 +209,11 @@ Run LibreOffice in an environment with no network access and OS-enforced CPU, me
 ],
 ```
 
-Register XLSX, PPTX, ODT, ODS and ODP using their MIME types and the same generator. The archive preflight rejects embedded active content, excessive expansion and external XML references. Each conversion has a private temporary directory and LibreOffice profile. A temporary PDF is removed after first-page rendering; only the thumbnail is published. Large spreadsheets may still be expensive to convert: configure print areas upstream and use a dedicated worker. The initial Office integration test covers DOCX, not every spreadsheet/presentation layout.
+Register XLSX, PPTX, ODT, ODS and ODP using their MIME types and the same generator. The archive preflight rejects embedded active content, excessive expansion and external XML references. Each conversion has a private temporary directory and LibreOffice profile. LibreOffice exports the first page to a temporary PDF, which Studio removes after rendering the thumbnail. Use a LibreOffice release that supports PDF export filter options on the command line. Large spreadsheets may still be expensive to convert: configure print areas upstream and use a dedicated worker. The Office integration tests cover DOCX, XLSX and PPTX fixtures.
 
 ## Text, Markdown and text-only HTML
 
-Configure a local Unicode TrueType font. No font or external resource is downloaded during rendering.
+Configure a local Unicode TrueType font. Long lines wrap at word boundaries where possible, and plain text and Markdown keep literal angle brackets. No font or external resource is downloaded during rendering.
 
 ```php
 'text_font' => '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',

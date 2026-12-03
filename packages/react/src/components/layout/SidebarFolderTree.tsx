@@ -7,9 +7,11 @@ import { Icon, type Messages } from '../../ui';
 const ROW_HEIGHT = 40;
 const ITEM_HEIGHT = 36;
 const PREFETCH_ROWS = 10;
-export function SidebarFolderTree({ client, path, collapsed, active, selected, preferenceKey, t, onRoot, onFolder, refreshOnFocus = true, canMove = true }: {
+export function SidebarFolderTree({ client, path, collapsed, active, selected, preferenceKey, t, onRoot, onFolder, refreshOnFocus = true, canMove = true, defaultRootExpanded = false, onInitialReady }: {
     client: FolderTreeClient;
     canMove?: boolean;
+    defaultRootExpanded?: boolean;
+    onInitialReady?: () => void;
     refreshOnFocus?: boolean;
     path: readonly FolderSummary[];
     collapsed?: boolean;
@@ -79,11 +81,11 @@ export function SidebarFolderTree({ client, path, collapsed, active, selected, p
     },[]);
     useLayoutEffect(()=>{
         try{
-            const saved=JSON.parse(localStorage.getItem(storageKey)??'[]');
+            const saved=JSON.parse(localStorage.getItem(storageKey)??(defaultRootExpanded?'[null]':'[]'));
             if(Array.isArray(saved))client.restore(saved);
         }catch{}
         return()=>client.suspend();
-    },[client,storageKey]);
+    },[client,storageKey,defaultRootExpanded]);
     useLayoutEffect(()=>{
         if(active && (!selected||path.at(-1)?.id===selected))client.reveal(path,collapsed);
     },[client,active,selected,collapsed,pathKey]);
@@ -137,6 +139,9 @@ export function SidebarFolderTree({ client, path, collapsed, active, selected, p
         client.loadVisible(requested);
         if(!settled&&ready)setSettled(true);
     },[client,awaitingPath,windowRows,settled,selected,snapshot.version,visibleKey]);
+    useLayoutEffect(()=>{
+        if(settled)onInitialReady?.();
+    },[settled,onInitialReady]);
     useLayoutEffect(()=>{
         const node=container.current;
         if(!settled||!node)return;

@@ -30,10 +30,16 @@ final class DefaultWorkspace
         $principal = Principal::fromUser($actor);
         $tenant = app(WorkspaceAccess::class)->tenant($principal);
         $scope = $this->scope($tenant);
-        $existing = DB::table('fms_workspace_defaults')->where('scope_key', $scope)->value('workspace_id');
-        if ($existing !== null && (! config('media-studio.default_workspace.auto_join', true)
-            || DB::table('fms_default_admissions')->where('workspace_id', $existing)->where('principal_key', $principal->key())->exists())) {
-            return (int) $existing;
+        $autoJoin = (bool) config('media-studio.default_workspace.auto_join', true);
+        $defaults = DB::table('fms_workspace_defaults as defaults')->where('defaults.scope_key', $scope)->select('defaults.workspace_id');
+        if ($autoJoin) {
+            $admission = DB::table('fms_default_admissions')->selectRaw('1')
+                ->whereColumn('workspace_id', 'defaults.workspace_id')->where('principal_key', $principal->key());
+            $defaults->selectRaw('EXISTS ('.$admission->toSql().') AS admitted', $admission->getBindings());
+        }
+        $existing = $defaults->first();
+        if ($existing?->workspace_id !== null && (! $autoJoin || (bool) $existing->admitted)) {
+            return (int) $existing->workspace_id;
         }
 
         return DB::transaction(function () use ($actor, $principal, $tenant, $scope, $permissions): int {

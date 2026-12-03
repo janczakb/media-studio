@@ -79,24 +79,33 @@ final class BrowserPushController
 
         $hash = hash('sha256', $data['endpoint']);
         DB::transaction(function () use ($principal, $data, $hash): void {
-            $previous = DB::table('fms_push_devices')->where('endpoint_hash', $hash)->lockForUpdate()->first();
-            $slots = DB::table('fms_push_devices')->where('principal_key', $principal->key())->pluck('slot')->all();
+            $devices = DB::table('fms_push_devices');
+            $previous = (clone $devices)->where('endpoint_hash', $hash)->lockForUpdate()->first(['id', 'principal_key']);
+            $delivery = [
+                'return_path' => $data['path'], 'locale' => $data['locale'],
+                'subscription' => Crypt::encryptString(json_encode(['endpoint' => $data['endpoint'], 'keys' => $data['keys']], JSON_THROW_ON_ERROR)),
+            ];
+            if ($previous?->principal_key === $principal->key()) {
+                $devices->where('id', $previous->id)->update($delivery);
+
+                return;
+            }
+
+            $slots = (clone $devices)->where('principal_key', $principal->key())->pluck('slot')->all();
             $availableSlots = array_diff(range(0, BrowserPush::DEVICE_LIMIT - 1), $slots);
-            $slot = $previous?->principal_key === $principal->key() ? $previous->slot
-                : reset($availableSlots);
+            $slot = reset($availableSlots);
             if ($slot === false) {
                 throw ValidationException::withMessages(['endpoint' => __('media-studio::push.device_limit')]);
             }
-            if ($previous !== null && $previous->principal_key !== $principal->key()) {
-                DB::table('fms_push_devices')->where('id', $previous->id)->delete();
+            if ($previous !== null) {
+                (clone $devices)->where('id', $previous->id)->delete();
             }
 
             $device = [
                 'endpoint_hash' => $hash, 'principal_key' => $principal->key(), 'slot' => $slot,
-                'return_path' => $data['path'], 'locale' => $data['locale'],
-                'subscription' => Crypt::encryptString(json_encode(['endpoint' => $data['endpoint'], 'keys' => $data['keys']], JSON_THROW_ON_ERROR)),
+                ...$delivery,
             ];
-            $created = DB::table('fms_push_devices')->insertOrIgnore($device);
+            $created = $devices->insertOrIgnore($device);
             if ($created !== 1) {
                 $owned = DB::table('fms_push_devices')->where('endpoint_hash', $hash)->where('principal_key', $principal->key());
                 abort_unless($owned->exists(), 409);

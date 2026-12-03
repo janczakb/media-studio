@@ -9,7 +9,7 @@ use UseFlex\MediaStudio\Intelligence\ProviderHttp;
 /** OCR is independent of visual tags; only bounded text is retained. */
 final class OcrImage
 {
-    public function recognize(string $bytes): string
+    public function recognize(string $bytes, ?object $workspace = null): string
     {
         abort_unless(config('media-studio.search.content.ocr.enabled') === true, 404);
         $size = @getimagesizefromstring($bytes);
@@ -61,16 +61,21 @@ final class OcrImage
             $request['imageContext'] = ['languageHints' => array_values($hints)];
         }
         // Partial response excludes per-character boxes and unbounded raw geometry.
-        $data = app(ProviderHttp::class)->post('https://vision.googleapis.com/v1/images:annotate?fields=responses(fullTextAnnotation/text,error)', ['X-Goog-Api-Key' => $key], ['requests' => [$request]]);
-        $result = $data['responses'][0] ?? null;
-        if (! is_array($result) || isset($result['error'])) {
-            throw new \RuntimeException('OCR provider failed.');
-        }
-        $text = $result['fullTextAnnotation']['text'] ?? '';
-        if (! is_string($text) || ! mb_check_encoding($text, 'UTF-8') || strlen($text) > 200000) {
-            throw new \UnexpectedValueException('Invalid OCR text response.');
-        }
+        $call = static function () use ($key, $request): string {
+            $data = app(ProviderHttp::class)->post('https://vision.googleapis.com/v1/images:annotate?fields=responses(fullTextAnnotation/text,error)', ['X-Goog-Api-Key' => $key], ['requests' => [$request]]);
+            $result = $data['responses'][0] ?? null;
+            if (! is_array($result) || isset($result['error'])) {
+                throw new \RuntimeException('OCR provider failed.');
+            }
+            $text = $result['fullTextAnnotation']['text'] ?? '';
+            if (! is_string($text) || ! mb_check_encoding($text, 'UTF-8') || strlen($text) > 200000) {
+                throw new \UnexpectedValueException('Invalid OCR text response.');
+            }
 
-        return $text;
+            return $text;
+        };
+
+        return $workspace === null ? $call() : app(\UseFlex\MediaStudio\Administration\AiMetrics::class)
+            ->measure($workspace, 'ocr', $provider, 'document-text-detection', $call);
     }
 }

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use UseFlex\MediaCore\Process\ProcessExecutor;
+use UseFlex\MediaCore\Storage\VerifiedStreamCopy;
 use UseFlex\MediaCore\Video\VideoFrames;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
@@ -67,15 +68,14 @@ final class AnalyzeVideo
                 throw new \RuntimeException('Video analysis source unavailable.');
             }
             try {
-                $copied = stream_copy_to_stream($input, $source, $limit + 1);
+                if ($version->sha256 === null) {
+                    throw new \RuntimeException('source_changed');
+                }
+                VerifiedStreamCopy::copy($input, $source, (int) $version->size_bytes, $version->sha256);
             } finally {
                 fclose($input);
             }
             $path = stream_get_meta_data($source)['uri'];
-            chmod($path, 0600);
-            if ($copied === false || $copied > $limit || ! is_string($version->sha256) || ! hash_equals($version->sha256, hash_file('sha256', $path))) {
-                throw new \RuntimeException('Video source changed or exceeds limits.');
-            }
             $probe = $frames->inspect($path, $demuxer);
             $duration = (float) ($probe['format']['duration'] ?? 0);
             $width = (int) ($probe['streams'][0]['width'] ?? 0);
@@ -97,7 +97,8 @@ final class AnalyzeVideo
                 $time = ($index + 0.5) * $duration / $count;
                 $bytes = $frames->frame($path, $demuxer, $time);
                 $frameKey = hash('sha256', $bytes);
-                $result = $seen[$frameKey] ??= app($profile['adapter'])->analyze($bytes, 'image/jpeg', $profile);
+                $result = $seen[$frameKey] ??= app(\UseFlex\MediaStudio\Administration\AiMetrics::class)->measure($workspace, 'video_analysis', $profile['provider'], $profile['model'] ?? null,
+                    static fn () => app($profile['adapter'])->analyze($bytes, 'image/jpeg', $profile));
                 foreach ($result->labels as $label) {
                     $key = mb_strtolower($label['name']);
                     if (! isset($labels[$key]) || ($label['score'] ?? 0) > ($labels[$key]['score'] ?? 0)) {

@@ -23,10 +23,24 @@ final class McpAccess
             return false;
         }
 
-        if ($tool === null) {
-            return true;
+        return $tool === null || $this->toolAllowed($actor, $tool);
+    }
+
+    /** @return array{canUse: bool, tools: list<string>} */
+    public function builtinCapabilities(?Authenticatable $actor): array
+    {
+        if ($actor === null || ! $this->allows($actor)) {
+            return ['canUse' => false, 'tools' => []];
         }
 
+        return ['canUse' => true, 'tools' => array_values(array_filter(
+            array_keys(self::TOOLS),
+            fn (string $tool): bool => $this->toolAllowed($actor, $tool),
+        ))];
+    }
+
+    private function toolAllowed(Authenticatable $actor, string $tool): bool
+    {
         $builtin = isset(self::TOOLS[$tool]);
         $operation = OperationCatalog::TOOLS[$tool] ?? null;
         if ((! $builtin && $operation === null)

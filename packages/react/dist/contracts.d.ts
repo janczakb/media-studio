@@ -13,6 +13,7 @@ export interface WorkspaceIdentity {
 export interface Workspace {
     portal?: ClientPortal;
     groupsEnabled?: boolean;
+    hourCycle?: 12 | 24 | null;
     folderTemplates?: {
         id: string;
         label: string;
@@ -532,6 +533,7 @@ export interface StudioTransport {
     workspaces(signal: AbortSignal): Promise<{
         items: Workspace[];
         canCreate: boolean;
+        canAdminister?: boolean;
         workspaceIdentity?: boolean;
         workspacesEnabled?: boolean;
         workspaceLimit?: number;
@@ -586,6 +588,8 @@ export interface StudioOptions {
     workspaceId?: string;
     workspaceIds?: string[];
     locale?: string;
+    /** Override the installation's clock format. Use null to follow the locale. */
+    hourCycle?: 12 | 24 | null;
     shortcuts?: false | import('./shortcuts/registry').ShortcutOptions;
     localization?: import('./workspace-i18n').StudioLocalization;
     theme?: 'light' | 'dark';

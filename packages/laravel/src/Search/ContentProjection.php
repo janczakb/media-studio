@@ -18,6 +18,9 @@ final class ContentProjection
         foreach ($entries as $entry) {
             $ids[] = $entry->id;
         }
+        if ($ids === []) {
+            return [];
+        }
         if (count($ids) > 120) {
             throw new \InvalidArgumentException('Content resolution is limited to120 entries.');
         }

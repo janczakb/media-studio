@@ -141,25 +141,25 @@ final class FileEncryptionMigration
         $targetKey = $copy->target_key;
         $source = Storage::disk($disk);
         $target = Storage::disk($options['target']);
-        $lastBeat = 0.;
+        $lastBeat = null;
         $heartbeat = function () use ($id, $lease, &$lastBeat): void {
-            if (microtime(true) - $lastBeat < 10) {
+            if ($lastBeat !== null && hrtime(true) - $lastBeat < 10_000_000_000) {
                 return;
             }
             if (! DB::table('fms_encryption_operations')->where('id', $id)->where('lease', $lease)->where('lease_until', '>', now())->update(['lease_until' => now()->addMinutes(2), 'updated_at' => now()])) {
                 throw new EncryptionFailure('Migration lease was lost.');
             }
-            $lastBeat = microtime(true);
+            $lastBeat = hrtime(true);
         };
         if (! in_array($copy->state, ['verified', 'published'], true)) {
             $input = $source->readStream($key);
             if (! is_resource($input)) {
                 throw new EncryptionFailure('Migration source is unavailable.');
             }
-            $size = $expectedSize ?? $source->size($key);
-            $state = (object) ['hash' => hash_init('sha256'), 'bytes' => 0, 'expected' => $size, 'heartbeat' => $heartbeat];
-            MigrationIntegrityFilter::attach($input, $state);
             try {
+                $size = $expectedSize ?? $source->size($key);
+                $state = (object) ['hash' => hash_init('sha256'), 'bytes' => 0, 'expected' => $size, 'heartbeat' => $heartbeat];
+                MigrationIntegrityFilter::attach($input, $state);
                 if (! $target->writeStream($targetKey, $input, ['visibility' => 'private', 'ContentType' => 'application/octet-stream', 'fms_encryption_heartbeat' => $heartbeat])) {
                     throw new EncryptionFailure('Encrypted copy was rejected.');
                 }
@@ -183,8 +183,8 @@ final class FileEncryptionMigration
         }
         $verify = hash_init('sha256');
         $verification = (object) ['hash' => $verify, 'bytes' => 0, 'expected' => $size, 'heartbeat' => $heartbeat];
-        MigrationIntegrityFilter::attach($output, $verification);
         try {
+            MigrationIntegrityFilter::attach($output, $verification);
             while (! feof($output)) {
                 $bytes = fread($output, 65536);
                 if ($bytes === false || ($bytes === '' && ! feof($output))) {

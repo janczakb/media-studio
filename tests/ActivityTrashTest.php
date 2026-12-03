@@ -58,6 +58,25 @@ final class ActivityTrashTest extends TestCase
         $this->getJson($report.'?actor=me')->assertOk()->assertJsonCount(0, 'items');
     }
 
+    public function test_restoration_history_keeps_unavailable_entries_and_pages_in_both_directions(): void
+    {
+        $workspace = $this->workspace();
+        $first = $this->upload($workspace, 'First.txt');
+        $second = $this->upload($workspace, 'Second.txt');
+        foreach ([$first, $second] as $entry) {
+            $this->postJson($this->url($workspace, 'entries/'.$entry.'/trash'), ['revision' => 1])->assertOk();
+            $this->postJson($this->url($workspace, 'entries/'.$entry.'/restore'), ['revision' => 2])->assertOk();
+        }
+        $this->postJson($this->url($workspace, 'entries/'.$second.'/trash'), ['revision' => 3])->assertOk();
+
+        $report = $this->url($workspace, 'trash-report').'?tab=restorations&limit=1';
+        $next = $this->getJson($report)->assertOk()->assertJsonPath('items.0.id', $second)
+            ->assertJsonPath('items.0.available', false)->assertJsonPath('items.0.thumbnailUrl', null)->json('nextCursor');
+        $previous = $this->getJson($report.'&cursor='.rawurlencode($next))->assertOk()->assertJsonPath('items.0.id', $first)
+            ->assertJsonPath('items.0.available', true)->json('previousCursor');
+        $this->getJson($report.'&cursor='.rawurlencode($previous))->assertOk()->assertJsonPath('items.0.id', $second);
+    }
+
     public function test_retention_is_opt_in_and_resumes_without_removing_external_renditions(): void
     {
         $workspace = $this->workspace();

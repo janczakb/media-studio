@@ -20,11 +20,27 @@ final class EntryOperations
 
     public function details(object $workspace, string $publicId): array
     {
-        $row = $this->entries->resolve($workspace->id, $publicId);
-        $row->workspace_public_id = $workspace->public_id;
-        $parent = $row->parent_id === null ? null : DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', $row->parent_id)->first(['public_id', 'name']);
+        return $this->formatDetails($workspace, $this->resolveDetails($workspace, $publicId));
+    }
 
-        return [...$this->entries->card($row), 'parentId' => $parent?->public_id, 'parentName' => $parent?->name, 'metadata' => $row->metadata === null ? (object) [] : json_decode($row->metadata, false, 8, JSON_THROW_ON_ERROR), 'createdAt' => $row->created_at];
+    public function resolveDetails(object $workspace, string $publicId): object
+    {
+        $row = DB::table('fms_entries as entry')->leftJoin('fms_entries as parent', function ($join): void {
+            $join->on('parent.id', '=', 'entry.parent_id')->on('parent.workspace_id', '=', 'entry.workspace_id');
+        })->where('entry.workspace_id', $workspace->id)->where('entry.public_id', $publicId)
+            ->first(['entry.*', 'parent.public_id as parent_public_id', 'parent.name as parent_name']);
+        abort_if($row === null, 404);
+
+        return $row;
+    }
+
+    public function formatDetails(object $workspace, object $row): array
+    {
+        $row->workspace_public_id = $workspace->public_id;
+
+        return [...$this->entries->card($row), 'parentId' => $row->parent_public_id, 'parentName' => $row->parent_name,
+            'metadata' => $row->metadata === null ? (object) [] : json_decode($row->metadata, false, 8, JSON_THROW_ON_ERROR),
+            'createdAt' => $row->created_at];
     }
 
     /** Mutations serialize structural changes within a workspace, never storage I/O. */

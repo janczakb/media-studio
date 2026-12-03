@@ -71,10 +71,10 @@ final class SearchController
                 $records->where('source_kind', 'managed');
             }
         }
-        $rows = $records->get();
+        $rows = $ids === [] ? [] : $records->get();
         $visible = collect(app(SourcePolicy::class)->visible($scope, $principal, $rows))->keyBy('public_id');
-        $content = app(ContentProjection::class)->forEntries($rows);
-        $ai = app(AiProjection::class)->forEntries($rows);
+        $content = app(ContentProjection::class)->forEntries($visible);
+        $ai = app(AiProjection::class)->forEntries($visible);
         $items = [];
         foreach ($hits as $hit) {
             if (! is_array($hit) || ! is_string($hit['id'] ?? null)) {

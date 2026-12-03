@@ -6,6 +6,7 @@ namespace UseFlex\MediaCore\Transfers;
 
 use InvalidArgumentException;
 use RuntimeException;
+use UseFlex\MediaCore\Storage\VerifiedStreamCopy;
 
 /** Dedicated local staging. Never accepts a client-provided filesystem path. */
 final readonly class LocalPartStore
@@ -22,7 +23,7 @@ final readonly class LocalPartStore
     }
 
     /** @param resource $input @return array{size: int, sha256: string} */
-    public function write(string $session, int $index, mixed $input, int $expected): array
+    public function write(string $session, int $index, mixed $input, int $expected, ?string $expectedHash = null): array
     {
         if (! is_resource($input) || $index < 0 || $expected < 0) {
             throw new InvalidArgumentException('Invalid upload part.');
@@ -31,17 +32,13 @@ final readonly class LocalPartStore
         if (! is_dir($dir) && ! mkdir($dir, 0700, true) && ! is_dir($dir)) {
             throw new RuntimeException('Could not create upload staging.');
         }
-        $temporary = tempnam($dir, 'part-');
-        $out = $temporary === false ? false : fopen($temporary, 'wb');
-        if (! is_resource($out)) {
-            throw new RuntimeException('Could not open upload staging.');
-        }
+        [$temporary, $out] = $this->temporaryFile($dir, 'part-');
         $size = 0;
         $hash = hash_init('sha256');
         try {
             while (! feof($input)) {
-                $bytes = fread($input, min(65536, max(1, $expected - $size + 1)));
-                if ($bytes === false) {
+                $bytes = fread($input, min(65535, $expected - $size) + 1);
+                if ($bytes === false || ($bytes === '' && ! feof($input))) {
                     throw new RuntimeException('Could not read upload bytes.');
                 }
                 $size += strlen($bytes);
@@ -56,13 +53,20 @@ final readonly class LocalPartStore
             if ($size !== $expected) {
                 throw new InvalidArgumentException('Upload part is incomplete.');
             }
+            $sha256 = hash_final($hash);
+            if ($expectedHash !== null && ! hash_equals($expectedHash, $sha256)) {
+                throw new InvalidArgumentException('Upload part checksum mismatch.');
+            }
+            if (! fflush($out)) {
+                throw new RuntimeException('Could not persist upload bytes.');
+            }
             fclose($out);
             $out = null;
             if (! rename($temporary, $dir.DIRECTORY_SEPARATOR.$index.'.part')) {
                 throw new RuntimeException('Could not accept upload part.');
             }
 
-            return ['size' => $size, 'sha256' => hash_final($hash)];
+            return ['size' => $size, 'sha256' => $sha256];
         } finally {
             if (is_resource($out)) {
                 fclose($out);
@@ -76,50 +80,55 @@ final readonly class LocalPartStore
     /** @param iterable<object> $parts */
     public function assemble(string $session, iterable $parts): string
     {
-        $path = tempnam($this->directory($session), 'assembled-');
-        $out = $path === false ? false : fopen($path, 'wb');
-        if (! is_resource($out)) {
-            throw new RuntimeException('Could not assemble upload.');
-        }
+        $directory = $this->directory($session);
+        [$path, $out] = $this->temporaryFile($directory, 'assembled-');
+        $complete = false;
         try {
             foreach ($parts as $part) {
-                $input = fopen($this->directory($session).DIRECTORY_SEPARATOR.$part->part_index.'.part', 'rb');
+                $input = fopen($directory.DIRECTORY_SEPARATOR.$part->part_index.'.part', 'rb');
                 if (! is_resource($input)) {
                     throw new RuntimeException('An accepted upload part is missing.');
                 }
                 try {
-                    $hash = hash_init('sha256');
-                    $size = 0;
-                    while (! feof($input)) {
-                        $bytes = fread($input, 65536);
-                        if ($bytes === false) {
-                            throw new RuntimeException('Could not read staged part.');
-                        }
-                        hash_update($hash, $bytes);
-                        $size += strlen($bytes);
-                        if ($bytes !== '' && fwrite($out, $bytes) !== strlen($bytes)) {
-                            throw new RuntimeException('Could not assemble staged part.');
-                        }
-                    }
-                    if ($size !== $part->size_bytes || ! hash_equals($part->sha256, hash_final($hash))) {
-                        throw new RuntimeException('Staged part failed its integrity check.');
-                    }
+                    VerifiedStreamCopy::copy($input, $out, (int) $part->size_bytes, $part->sha256);
+                } catch (RuntimeException $error) {
+                    $message = $error->getMessage() === 'source_changed'
+                        ? 'Staged part failed its integrity check.'
+                        : 'Could not assemble staged part.';
+                    throw new RuntimeException($message, previous: $error);
                 } finally {
                     fclose($input);
                 }
             }
-            fclose($out);
-            $out = null;
+            $complete = true;
 
             return $path;
-        } catch (\Throwable $error) {
-            unlink($path);
-            throw $error;
         } finally {
-            if (is_resource($out)) {
-                fclose($out);
+            fclose($out);
+            if (! $complete) {
+                unlink($path);
             }
         }
+    }
+
+    /** @return array{string, resource} */
+    private function temporaryFile(string $directory, string $prefix): array
+    {
+        $resolved = realpath($directory);
+        if ($resolved === false || ! is_dir($resolved)) {
+            throw new RuntimeException('The upload staging directory is unavailable.');
+        }
+        $path = tempnam($resolved, $prefix);
+        if ($path === false) {
+            throw new RuntimeException('Could not open upload staging.');
+        }
+        $stream = dirname($path) === $resolved ? fopen($path, 'wb') : false;
+        if (! is_resource($stream)) {
+            unlink($path);
+            throw new RuntimeException('Could not open upload staging.');
+        }
+
+        return [$path, $stream];
     }
 
     public function clear(string $session): void

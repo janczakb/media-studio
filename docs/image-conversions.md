@@ -20,7 +20,7 @@ The default image profile creates three AVIF conversions, preserving aspect rati
 
 Small images are not enlarged. Metadata is stripped by default. The viewer uses
 `large-v1`; each conversion is independently configurable. Originals are retained
-by default. The worker decodes the source once for the complete batch. AVIF
+by default. The worker decodes the source once for the complete batch. GD honors mirrored JPEG EXIF orientations and skips the resampling canvas when the decoded true-color image already matches the requested geometry. AVIF
 requires an available server encoder; no silent JPEG/WebP fallback is performed.
 Quality values are configurable and should be reviewed against your own images.
 

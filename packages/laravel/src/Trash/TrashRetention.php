@@ -133,15 +133,17 @@ final class TrashRetention
             return;
         }
         try {
-            $objects = DB::table('fms_trash_purge_objects')->where('purge_id', $id)->whereNull('deleted_at')->orderBy('id')->get();
-            foreach ($objects as $object) {
-                DB::transaction(fn () => $this->recheck($operation, $token));
-                $disk = Storage::disk($object->disk);
-                if (! $disk->delete($object->object_key) && $disk->exists($object->object_key)) {
-                    throw new RuntimeException('The storage provider did not delete a managed object.');
-                }
-                DB::table('fms_trash_purge_objects')->where('id', $object->id)->whereNull('deleted_at')->update(['deleted_at' => now()]);
-            }
+            DB::table('fms_trash_purge_objects')->where('purge_id', $id)->whereNull('deleted_at')
+                ->select('id', 'disk', 'object_key')->chunkById(50, function ($objects) use ($operation, $token): void {
+                    foreach ($objects as $object) {
+                        DB::transaction(fn () => $this->recheck($operation, $token));
+                        $disk = Storage::disk($object->disk);
+                        if (! $disk->delete($object->object_key) && $disk->exists($object->object_key)) {
+                            throw new RuntimeException('The storage provider did not delete a managed object.');
+                        }
+                        DB::table('fms_trash_purge_objects')->where('id', $object->id)->whereNull('deleted_at')->update(['deleted_at' => now()]);
+                    }
+                });
             DB::transaction(function () use ($operation, $token): void {
                 [$workspace, $entry, $principal] = $this->recheck($operation, $token);
                 abort_if(DB::table('fms_trash_purge_objects')->where('purge_id', $operation->id)->whereNull('deleted_at')->exists(), 409);
@@ -223,11 +225,11 @@ final class TrashRetention
                 && is_string($version->sha256) && preg_match('/\A[a-f0-9]{64}\z/', $version->sha256), 409, 'Only Studio-owned original objects can be pruned.');
             $add($version->disk, $version->object_key);
         }
-        $versionIds = $versions->pluck('id')->all();
+        $versionIds = array_fill_keys($versions->pluck('id')->all(), true);
         $renditions = DB::table('fms_renditions')->where('entry_id', $entry->id)->where('owned', true)->whereNotNull('object_key')->limit($max + 1)->get();
         abort_if($renditions->count() > $max, 409);
         foreach ($renditions as $rendition) {
-            abort_unless(in_array($rendition->version_id, $versionIds, true) && $this->nativeKey($prefix, $rendition->object_key, $versionIds), 409, 'Only Studio-owned conversion objects can be pruned.');
+            abort_unless(isset($versionIds[$rendition->version_id]) && $this->nativeKey($prefix, $rendition->object_key, $versionIds), 409, 'Only Studio-owned conversion objects can be pruned.');
             $add($rendition->disk, $rendition->object_key);
         }
 
@@ -240,6 +242,6 @@ final class TrashRetention
 
         return str_starts_with($key, $base)
             && preg_match('/\A([0-9A-HJKMNP-TV-Z]{26})\/[a-f0-9]{32}\/[a-zA-Z][a-zA-Z0-9_-]{0,63}\z/', substr($key, strlen($base)), $match)
-            && in_array($match[1], $versions, true);
+            && isset($versions[$match[1]]);
     }
 }

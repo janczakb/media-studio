@@ -29,4 +29,25 @@ For signed-in Studio users, the optional background mode prepares a private ZIP 
 ],
 ```
 
-Run a queue worker on the configured connection and queue. Schedule `php artisan media-studio:recover-archives` and `php artisan media-studio:prune-archives` periodically. Recovery retries jobs left waiting and work interrupted for more than 70 minutes. Configure the queue so a worker is stopped within its 60-minute job timeout and the queue retry interval is longer than that timeout. The worker uses temporary local disk space at least as large as the archive before transferring it to the configured private disk. Choose worker timeouts and disk capacity accordingly. Install the latest Studio migrations before enabling the option. Guests with permission to download an entire collection can also prepare an archive in the background; changing or revoking the share invalidates that prepared archive.
+Studio checks the current folder structure, original versions and license expiry
+before serving a prepared archive. These checks use bounded batches. If a
+license expires before the download, Studio denies access to the ZIP. Install
+the `index_archive_folder_traversal` migration on existing databases to index
+the traversal of active folder children.
+
+Run a queue worker on the configured connection and queue. Schedule
+`php artisan media-studio:recover-archives` and `php artisan media-studio:prune-archives`
+periodically. Studio admits up to three pending and 20 unexpired archive requests
+per signed-in user and workspace. The public share workflow admits up to three
+pending and ten unexpired jobs per link.
+
+Recovery redispatches jobs queued for over five minutes and reclaims interrupted
+jobs after 70 minutes. An expired archive becomes unavailable immediately. Its
+storage receipt remains until an in-progress writer has finished or exceeded
+that recovery window. Configure the worker to stop within the 60-minute job
+timeout and set a longer queue retry interval. Each active worker needs temporary
+local disk space for the archive before upload. Apply the latest migrations so
+maintenance can find eligible archive jobs efficiently.
+
+Guests with permission to download an entire collection can also prepare an archive
+in the background. Changing or revoking the share invalidates the prepared download.

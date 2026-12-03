@@ -1,3 +1,4 @@
+import {localeAssets} from './locale-assets.mjs';
 import {after, before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -7,8 +8,9 @@ import {chromium, expect} from '@playwright/test';
 let server, browser, origin;
 before(async () => {
   const assets = new Map(await Promise.all(['studio.js', 'studio.css', 'studio-mark.svg', 'filament.svg'].map(async name => [name, await readFile(new URL('../../packages/react/dist/' + name, import.meta.url))])));
+  for (const [name, value] of await localeAssets({raw: true})) assets.set(name, value);
   server = createServer((request, response) => {
-    const file = request.url.slice(1);
+    const file = new URL(request.url, 'http://localhost').pathname.slice(1);
     if (assets.has(file)) {
       response.setHeader('Content-Type', file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/javascript');
       response.end(assets.get(file)); return;

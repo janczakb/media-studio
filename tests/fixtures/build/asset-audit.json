@@ -1,7 +1,7 @@
 {
   "hashes": {
-    "studio.js": "49534c15f8489fd6cea8479a75606043b076e6bea69fa065e561292e73c9756d",
-    "workspace-emoji.js": "44148eacfdca0b62645999a83900d462800484c7155ca303c2929b779f043af5"
+    "studio.js": "d0a3c1c5894df812e10c471dbdae3f4e28dedcb8fb60ace351e69b171804e074",
+    "workspace-emoji.js": "eecdc8f1eb14a16c1a8a0a854fe6d097302a7dd4600701a2f8f21f212766e7ed"
   },
   "main": {
     "inputs": {
@@ -8599,8 +8599,14 @@
       "src/components/management/ApplicationFilesPage.tsx": {},
       "src/window.ts": {},
       "src/components/selection/useMarquee.ts": {},
+      "src/components/management/AdministrationReports.tsx": {},
+      "src/components/management/AdministrationBatches.tsx": {},
+      "src/components/management/administration-location.ts": {},
+      "src/components/management/AdministrationPage.tsx": {},
+      "src/components/management/ShareUploadFields.tsx": {},
       "src/components/management/ShareLinkEditor.tsx": {},
       "src/components/management/ShareAnalyticsView.tsx": {},
+      "src/components/management/DateTimePicker.tsx": {},
       "src/components/management/ShareDialog.tsx": {},
       "src/components/management/SharesPage.tsx": {},
       "src/components/management/TrashPage.tsx": {},

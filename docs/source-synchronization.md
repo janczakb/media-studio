@@ -53,7 +53,7 @@ For a single library or a manual check:
 php artisan media-studio:sources:sync campaign-archive --limit=30 --pages=5
 ```
 
-Each page checks at most 120 records. Progress is saved between pages; interrupted work can replay its last page safely. A database lease prevents two invocations from publishing the same target concurrently. `--max-seconds` stops admitting another page; it cannot interrupt an in-flight storage request. Set appropriate timeouts on the Laravel disk as well.
+Each page checks at most 120 records. Unchanged disk files require storage metadata checks and no per-file database writes. Studio resolves existing file and folder mappings together when importing a page, then writes only changed mappings and versions. Progress is saved between pages; interrupted work can replay its last page safely. A database lease prevents two invocations from publishing the same target concurrently. `--max-seconds` stops admitting another page; it cannot interrupt an in-flight storage request. Set appropriate timeouts on the Laravel disk as well.
 
 ## What is synchronized
 

@@ -6,7 +6,6 @@ namespace UseFlex\MediaStudio\Sharing;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 
 final class PruneArchives extends Command
 {
@@ -17,21 +16,22 @@ final class PruneArchives extends Command
     public function handle(): int
     {
         $limit = max(1, min(1000, (int) $this->option('limit')));
-        $rows = DB::table('fms_archive_jobs')->where('expires_at', '<=', now())->orderBy('expires_at')->limit($limit)->get();
+        $expired = DB::table('fms_archive_jobs')->where('expires_at', '<=', now())
+            ->where(fn ($query) => $query->where('state', '!=', 'processing')
+                ->orWhere('updated_at', '<=', now()->subMinutes(ArchiveStorage::RECOVERY_MINUTES)));
+        $rows = (clone $expired)->orderBy('expires_at')->orderBy('id')->limit($limit)->get();
         foreach ($rows as $row) {
             if ($row->object_key !== null) {
-                if (! str_starts_with($row->object_key, 'flex-media-studio/archives/'.$row->id.'-')) {
-                    $this->error('Invalid archive key; record preserved.');
-
-                    continue;
-                }
-                if (! Storage::disk($row->disk)->delete($row->object_key)) {
+                try {
+                    ArchiveStorage::delete($row->id, $row->disk, $row->object_key);
+                } catch (\Throwable $error) {
+                    report($error);
                     $this->error('Unable to delete expired archive; record preserved.');
 
                     continue;
                 }
             }
-            DB::table('fms_archive_jobs')->where('id', $row->id)->where('expires_at', '<=', now())->delete();
+            (clone $expired)->where('id', $row->id)->where('lease_token', $row->lease_token)->delete();
         }
 
         return self::SUCCESS;

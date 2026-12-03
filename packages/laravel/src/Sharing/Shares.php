@@ -17,6 +17,7 @@ use UseFlex\MediaStudio\Activity\ScopedCursor;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 use UseFlex\MediaStudio\Library\AssetRights;
+use UseFlex\MediaStudio\Navigation\AncestorReader;
 
 /** A share delegates a bounded tree of live entries, never a persistent storage URL. */
 final class Shares
@@ -62,6 +63,7 @@ final class Shares
         return [
             'id' => $share->public_id, 'title' => $share->title, 'kind' => $share->kind,
             'allowDownload' => (bool) $share->allow_download, 'allowArchive' => (bool) $share->allow_archive, 'allowUpload' => (bool) $share->allow_upload, 'passwordProtected' => $share->password_hash !== null,
+            'uploadPolicy' => GuestUploadPolicy::settings($share),
             'expiresAt' => $share->expires_at === null ? null : Carbon::parse($share->expires_at, 'UTC')->toIso8601String(), 'revokedAt' => $this->date($share->revoked_at),
             'createdAt' => $this->date($share->created_at), 'revision' => (int) $share->revision,
             'recipientEmail' => $this->canEdit($workspace, $principal, $share) ? $share->recipient_email : null,
@@ -78,6 +80,7 @@ final class Shares
 
     public function create(object $workspace, Principal $principal, array $data): array
     {
+        GuestUploadPolicy::validateWorkspaceExtensions($workspace, $data['uploadPolicy'] ?? null);
         $maximum = max(1, min(10000, (int) config('media-studio.sharing.max_links', 1000)));
         abort_if(DB::table('fms_shares')->where('workspace_id', $workspace->id)->count() >= $maximum, 422, 'This workspace has reached its share limit.');
         $rows = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $data['entryIds'])->whereNull('trashed_at')->get();
@@ -111,6 +114,7 @@ final class Shares
             'allow_download' => $data['allowDownload'] ?? false,
             'allow_archive' => ($data['allowDownload'] ?? false) && ($data['allowArchive'] ?? false),
             'allow_upload' => $data['allowUpload'] ?? false,
+            'guest_upload_policy' => isset($data['uploadPolicy']) ? json_encode($data['uploadPolicy'], JSON_THROW_ON_ERROR) : null,
             'password_hash' => isset($data['password']) ? self::hashPassword($data['password']) : null,
             'expires_at' => isset($data['expiresAt']) ? Carbon::parse($data['expiresAt'])->utc() : null,
             'entry_count' => $rows->count(), 'created_at' => now(), 'updated_at' => now(),
@@ -128,11 +132,12 @@ final class Shares
     {
         $this->enabled();
         abort_unless(preg_match('/\A[a-f0-9]{64}\z/', $token), 404);
-        $share = DB::table('fms_shares')->where('token_hash', hash('sha256', $token))->first();
-        abort_if($share === null || $share->revoked_at !== null || ($share->expires_at !== null && Carbon::parse($share->expires_at, 'UTC')->lte(now())), 404);
         // Also protects links created before atomic trash/share invalidation was installed.
-        abort_if(DB::table('fms_share_entries as se')->join('fms_entries as e', 'e.id', '=', 'se.entry_id')
-            ->where('se.share_id', $share->id)->whereNotNull('e.trashed_at')->exists(), 404);
+        $trashedRoot = DB::table('fms_share_entries as se')->join('fms_entries as e', 'e.id', '=', 'se.entry_id')
+            ->whereColumn('se.share_id', 'fms_shares.id')->whereNotNull('e.trashed_at')->selectRaw('1');
+        $share = DB::table('fms_shares')->where('token_hash', hash('sha256', $token))->whereNull('revoked_at')
+            ->whereNotExists($trashedRoot)->first();
+        abort_if($share === null || ($share->expires_at !== null && Carbon::parse($share->expires_at, 'UTC')->lte(now())), 404);
         if ($share->recipient_email !== null) {
             $user = $request->user();
             $verifiedEmail = $user && method_exists($user, 'hasVerifiedEmail') && method_exists($user, 'getEmailForVerification') && $user->hasVerifiedEmail() ? $user->getEmailForVerification() : null;
@@ -155,37 +160,35 @@ final class Shares
         $share->allow_upload = $share->allow_upload && config('media-studio.sharing.guest_upload_enabled', false)
             && $permissions->allows($actor, 'uploads.create', $workspace);
 
+        $share->allow_upload_folders = $share->allow_upload && (GuestUploadPolicy::settings($share)['allowFolders'] ?? true)
+            && (int) config('media-studio.sharing.guest_upload_max_folders', 250) > 0
+            && $permissions->allows($actor, 'folders.create', $workspace);
+
         return [$share, $workspace, $principal];
     }
 
-    public function entry(object $share, object $workspace, Principal $principal, string $id): object
+    public function entry(object $share, object $workspace, Principal $principal, string $id, ?array &$path = null): object
     {
         $row = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('public_id', $id)->whereNull('trashed_at')->first();
         abort_if($row === null, 404);
         $roots = DB::table('fms_share_entries')->where('share_id', $share->id)->pluck('entry_id')->all();
-        abort_unless($this->accessible($workspace, $principal, [$row], $roots) !== [], 404);
+        abort_unless($this->accessible($workspace, $principal, [$row], $roots, $path) !== [], 404);
 
         return $row;
     }
 
-    /** Resolve each ancestor level in one query, then evaluate the complete chain for every row. */
-    public function accessible(object $workspace, Principal $principal, array $rows, ?array $roots = null): array
+    /** Read ancestors in bounded batches and verify the full chain for each entry. */
+    public function accessible(object $workspace, Principal $principal, array $rows, ?array $roots = null, ?array &$path = null): array
     {
         $entries = array_column($rows, null, 'id');
-        $frontier = $rows;
-        for ($level = 0; $level < 64 && $frontier !== []; $level++) {
-            $parentIds = [];
-            foreach ($frontier as $row) {
-                if ($row->parent_id !== null && ! array_key_exists($row->parent_id, $entries)) {
-                    $parentIds[$row->parent_id] = $row->parent_id;
-                }
+        $parents = [];
+        foreach ($rows as $row) {
+            if ($row->parent_id !== null && ! isset($entries[$row->parent_id])) {
+                $parents[(int) $row->parent_id] = (int) $row->parent_id;
             }
-            if ($parentIds === []) {
-                break;
-            }
-            $frontier = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('id', array_values($parentIds))
-                ->where('kind', 'folder')->whereNull('trashed_at')->get(['id', 'parent_id', 'source_kind'])->all();
-            $entries += array_column($frontier, null, 'id');
+        }
+        foreach (array_chunk($parents, 120) as $batch) {
+            $entries += array_column(app(AncestorReader::class)->activeFolders((int) $workspace->id, $batch, 64), null, 'id');
         }
         $rootIds = array_fill_keys($roots ?? [], true);
         $visible = [];
@@ -193,7 +196,7 @@ final class Shares
             $visible += array_column($this->sources->visible($workspace, $principal, $batch), null, 'id');
         }
 
-        return array_values(array_filter($rows, static function (object $row) use ($visible, $roots, $rootIds): bool {
+        return array_values(array_filter($rows, static function (object $row) use ($visible, $roots, $rootIds, &$path): bool {
             $inShare = $roots === null;
             $seen = [];
             $id = $row->id;
@@ -206,28 +209,45 @@ final class Shares
                 $id = $visible[$id]->parent_id;
             }
 
+            if ($inShare && $path !== null) {
+                $trail = [];
+                foreach (array_keys($seen) as $id) {
+                    $trail[] = ['id' => $visible[$id]->public_id, 'name' => $visible[$id]->name];
+                    if (isset($rootIds[$id])) {
+                        break;
+                    }
+                }
+                $path = array_reverse($trail);
+            }
+
             return $inShare;
         }));
     }
 
-    public function page(object $share, object $workspace, Principal $principal, ?string $parent, int $limit, ?string $cursor): array
+    public function page(object $share, object $workspace, Principal $principal, ?string $parent, int $limit, ?string $cursor, bool $foldersOnly = false, bool $includePath = false): array
     {
         $query = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereNull('trashed_at');
+        if ($foldersOnly) {
+            $query->where('kind', 'folder');
+        }
+        $folderName = null;
+        $path = $includePath ? [] : null;
         if ($parent !== null) {
-            $folder = $this->entry($share, $workspace, $principal, $parent);
+            $folder = $this->entry($share, $workspace, $principal, $parent, $path);
             abort_unless($folder->kind === 'folder', 404);
+            $folderName = $folder->name;
             $query->where('parent_scope', $folder->id)->where('parent_id', $folder->id);
         } else {
             $query->whereIn('id', DB::table('fms_share_entries')->select('entry_id')->where('share_id', $share->id));
         }
-        $scope = new ScopedCursor('share:'.$share->public_id.':'.$share->revision.':'.($parent ?? 'root'));
+        $scope = new ScopedCursor(($foldersOnly ? 'share-folders:' : 'share:').$share->public_id.':'.$share->revision.':'.($parent ?? 'root'));
         $page = $query->orderBy('sort_group')->orderBy('normalized_name')->orderBy('id')->cursorPaginate($limit, ['*'], 'cursor', $scope->decode($cursor));
         // The folder's complete chain is already checked. Root selections may have different parents.
         $items = $parent === null
             ? $this->accessible($workspace, $principal, $page->items())
             : $this->sources->visible($workspace, $principal, $page->items());
 
-        return ['items' => AssetRights::visibleInShare($items), 'nextCursor' => $scope->encode($page->nextCursor()), 'previousCursor' => $scope->encode($page->previousCursor()), 'hasMore' => $page->hasMorePages()];
+        return ['items' => AssetRights::visibleInShare($items), 'folderName' => $folderName, ...($includePath ? ['folderPath' => $path] : []), 'nextCursor' => $scope->encode($page->nextCursor()), 'previousCursor' => $scope->encode($page->previousCursor()), 'hasMore' => $page->hasMorePages()];
     }
 
     public static function hashPassword(string $password): string
