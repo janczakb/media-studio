@@ -84,7 +84,7 @@ final class GroupedRolePermissions
                 'comments' => 'comments',
                 'tags' => 'tags',
                 'shares', 'reviews' => 'shares',
-                'audit', 'rights' => 'governance',
+                'administration', 'audit', 'rights' => 'governance',
                 'ai' => 'ai',
                 'settings', 'notifications' => 'settings',
                 default => 'integrations',

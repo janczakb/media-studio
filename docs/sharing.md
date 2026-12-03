@@ -6,6 +6,15 @@ Create a share link for a file, a folder, or a selection from the file actions m
 
 Review optional [share analytics](/share-analytics) to see eligible visits, average duration and country totals.
 
+## Client portal navigation and file comments
+
+The Client portal folder sidebar uses the Studio folder tree with virtual rows and cursor-based loading. Opening a branch loads its folders on demand. Selecting a folder updates the file view while keeping the folder tree and active uploads in place. The portal keeps every branch inside the shared selection and rechecks the link before returning a page.
+
+When creating or managing a share, enable **Allow signed-in guests to comment**. People who can comment can open a supported file in the portal, select **Comments**, and post feedback about that file. Links restricted to a verified email also require a matching account. A comment belongs to its file and share link. Comments appear only inside the file preview.
+
+
+Use the **More actions** menu in the file preview to open the preview directly or download the file. **Download** appears when the share grants download access to that file.
+
 ## Manage links
 
 Use **Shared** to find your active links, expired links, and revoked links. Filter the list by files, folders, or selections. Workspace owners can manage every link in their workspace. Editors can manage the links they created.
@@ -23,6 +32,8 @@ After creating or rotating a link, choose **Show QR code** to display a scannabl
 Folder links follow the current contents of the folder. Moving an item out of that folder removes it from the shared collection unless you also shared the item directly. Links to files follow the current file version. Trashed files and files the creator can no longer access are unavailable through a share.
 
 **Allow downloads** controls the download action and access to the original file through the download endpoint. Visitors can still save content their browser is allowed to preview. Use an expiry date or revoke the link when access should end.
+
+If **Copy to Studio** is enabled on a published link, recipients with upload access to the destination workspace can copy the current original. Studio verifies the copied bytes against the recorded checksum before creating the destination file. Replaying the same copy to the same destination creates no additional file.
 
 See [Archives and bulk downloads](/archive-downloads#stream-a-zip-archive) for folder and collection ZIPs.
 
@@ -50,6 +61,9 @@ The same sharing API works with Laravel and Filament. Publish and run the Studio
 Link management uses Spatie permissions: `studio.shares.view` to list links and `studio.shares.manage` to create or change them. Assign permissions through your application's Spatie roles. To use existing names, map `shares.view` and `shares.manage` in `media-studio.permissions.abilities`.
 
 Existing guest links require a valid owner or editor membership and the creator's current `studio.shares.manage` permission. Studio rechecks tenant and media source access on every request. Revoking that permission disables the delegated link as well.
+
+A file with an expired asset license cannot be downloaded, copied from a share
+or duplicated within Studio. Metadata can still be managed by authorized users.
 
 Guest download and upload permissions are delegated from the creator, not independent grants. Removing `studio.files.download` hides download actions and blocks both individual and collection downloads while keeping otherwise authorized previews available. Removing `studio.uploads.create` hides the guest upload form and blocks uploads. Removing `studio.shares.manage`, disabling sharing, removing workspace membership or revoking tenant access closes the delegated access. The background archive worker repeats those checks before publication.
 
@@ -88,8 +102,13 @@ Add `password` to protect the link. Set `password` or `expiresAt` to `null` in a
 ## Brand each client's portal
 
 Open **Workspace settings → General → Client portal** as the workspace owner.
-Set the brand name, welcome text and an optional hexadecimal accent for shared
-pages in that workspace. Branding is scoped to the owning workspace and appears
+The link opens a Studio-style library with grid and list views. Folder links
+include navigation for the folders available to the visitor. Individual file
+links open in a compact layout. Image, audio and video previews can open in
+place. Guest upload, download, comments and review actions depend on the link.
+Set the brand name and welcome text for shared pages in that workspace. Use
+the palette or enter a HEX value to choose a custom accent. Clear the value
+to use the default accent. Branding is scoped to the owning workspace and appears
 only after the visitor has crossed the link's access checks. A regular password
 prompt remains generic. Configure share permissions separately for each client's
 portal. Branding does not grant upload, download or edit access.

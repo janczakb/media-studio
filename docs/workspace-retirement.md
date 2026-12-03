@@ -18,8 +18,10 @@ step requires the exact workspace name and acknowledgement. Choose:
   with the source workspace; public access is never silently carried to a new ACL.
 - **Delete files:** Studio-owned originals/renditions are deleted using durable
   object receipts. Entry metadata, comments, links and workspace-related rows are
-  removed. Host-owned external originals are retained. Studio usage records are
-  removed; arbitrary host application records/HTML referencing files are not edited.
+  removed. Host-owned external originals are retained. Studio blocks deletion while
+  tracked application references still exist. Remove those references from their
+  owning records, or choose **Move files** to keep their Studio identities. References
+  stored only as arbitrary URLs or HTML are outside the tracked usage registry.
 
 Source writes are frozen during the operation. Active uploads/processors/assistant
 runs can prevent admission; finish/stop them first. Progress survives a reload and
@@ -46,7 +48,8 @@ in bounded passes instead. For substantial libraries configure a real queue.
 
 API: `POST workspaces/{workspace}/retirement` accepts `confirmName`, `mode`
 (`move`/`delete`) and a target workspace ULID for moves. It returns 202 with an
-operation ID. `GET workspace-operations/{id}` returns state/phase/processed count;
+operation ID. Repeating the same request while the workspace is locked returns the existing operation. A different mode or destination returns HTTP 409.
+`GET workspace-operations/{id}` returns state/phase/processed count;
 `POST workspace-operations/{id}/retry` resumes a failed operation after reauthorization.
 React transport exposes `retireWorkspace`, `workspaceOperation`, and
 `retryWorkspaceOperation`. The older DELETE endpoint remains empty-workspace-only
@@ -54,6 +57,7 @@ for compatibility; the redesigned UI uses the resumable operation endpoint.
 
 Bounds: five entries per worker step, maximum 1000 records per entry per object
 source table, 20 old objects per cleanup pass, ten recovery admissions per minute.
-Files are streamed, not materialized into PHP memory. Verification adds storage
-reads; there is no universal throughput or million-file benchmark claim. Imported
+During a move, Studio streams each managed original to private target storage once
+and reads it back against the saved SHA-256 checksum and byte count before publishing.
+Renditions without a saved checksum also require a source verification read. Imported
 source mount/name conflicts can stop transfer rather than overwrite target data.

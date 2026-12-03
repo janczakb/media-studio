@@ -43,7 +43,7 @@ final class UploadSessions
         return new LocalPartStore((string) config('media-studio.upload.sessions.staging_directory', storage_path('app/media-studio-upload-parts')));
     }
 
-    public function create(Principal $principal, string $workspaceId, array $data, ?string $clientScope = null): array
+    public function create(Principal $principal, string $workspaceId, array $data, ?string $clientScope = null, ?callable $workspaceResolver = null): array
     {
         $policy = $this->policy();
         abort_unless($policy['enabled'], 403, 'Chunk uploads are disabled.');
@@ -51,8 +51,8 @@ final class UploadSessions
         $this->uploads->validateName($data['name']);
 
         try {
-            $row = DB::transaction(function () use ($principal, $workspaceId, $data, $clientScope): object {
-                $workspace = $this->access->resolve($principal, $workspaceId, write: true, lock: true);
+            $row = DB::transaction(function () use ($principal, $workspaceId, $data, $clientScope, $workspaceResolver): object {
+                $workspace = $workspaceResolver ? $workspaceResolver(true) : $this->access->resolve($principal, $workspaceId, write: true, lock: true);
                 $policy = $this->policy($workspace);
                 abort_unless($policy['enabled'], 403, 'Chunk uploads are disabled for this workspace.');
                 AcceptedFiles::assertName($workspace, $data['name']);
@@ -73,13 +73,28 @@ final class UploadSessions
                 abort_unless($chunkBytes >= 65536 && $chunkBytes <= 33554432, 500, 'Invalid chunk size configuration.');
                 $partCount = (int) ceil($data['size'] / $chunkBytes);
                 abort_if($partCount > ($direct ? min(10000, $policy['maxParts']) : $policy['maxParts']), 422, 'File exceeds the upload policy.');
-                $count = DB::table('fms_upload_sessions')->where('workspace_id', $workspace->id)->where('principal_key', $principal->key())->whereIn('state', ['uploading', 'initializing', 'finalizing'])->where('expires_at', '>', now())->count();
-                abort_if($count >= (int) config('media-studio.upload.sessions.max_active', 20), 429, 'Too many active uploads.');
-                $reserved = DB::table('fms_upload_sessions')->where('workspace_id', $workspace->id)->whereNull('cleaned_at')
-                    ->where(function ($query): void {
-                        $query->where(fn ($active) => $active->whereIn('state', ['uploading', 'initializing', 'finalizing'])->where('expires_at', '>', now()))
-                            ->orWhere(fn ($remote) => $remote->where('transport', S3Multipart::TRANSPORT)->whereNotNull('provider_upload_id'));
-                    })->sum('size_bytes');
+                $now = now();
+                $activeStates = ['uploading', 'initializing', 'finalizing'];
+                $activeLimit = (int) config('media-studio.upload.sessions.max_active', 20);
+                $activeSessions = DB::table('fms_upload_sessions')->where('workspace_id', $workspace->id)
+                    ->where('principal_key', $principal->key())->whereIn('state', $activeStates)
+                    ->where('expires_at', '>', $now)->selectRaw('1 AS active_session')->limit(max(1, $activeLimit));
+                abort_if($activeLimit <= 0 || DB::query()->fromSub($activeSessions, 'active_sessions')->count() >= $activeLimit, 429, 'Too many active uploads.');
+
+                $uncleaned = DB::table('fms_upload_sessions')->where('workspace_id', $workspace->id)->whereNull('cleaned_at')
+                    ->selectRaw('SUM(size_bytes) AS reserved_bytes');
+                $active = (clone $uncleaned)->whereIn('state', $activeStates)->where('expires_at', '>', $now);
+                // Open remote uploads still occupy staging after expiry or cancellation.
+                $remote = $uncleaned->where(fn ($query) => $query->whereNotIn('state', $activeStates)->orWhere('expires_at', '<=', $now));
+                if (DB::getDriverName() === 'sqlite') {
+                    // Without STAT4, SQLite can choose the large active index for this rare branch.
+                    $grammar = $remote->getGrammar();
+                    $remote->fromRaw($grammar->wrapTable('fms_upload_sessions').' INDEXED BY '.$grammar->wrap('fms_session_remote_cleanup'))
+                        ->whereRaw("transport = '".S3Multipart::TRANSPORT."'")->whereNotNull('provider_upload_id');
+                } else {
+                    $remote->where('remote_upload_open', true);
+                }
+                $reserved = DB::query()->fromSub($active->unionAll($remote), 'reservations')->sum('reserved_bytes');
                 abort_if($reserved + $data['size'] > (int) config('media-studio.upload.sessions.max_reserved_bytes', 53687091200), 429, 'Workspace upload staging capacity is reserved by other uploads.');
                 $storage = [];
                 if ($direct) {
@@ -110,9 +125,9 @@ final class UploadSessions
         return $this->card($row);
     }
 
-    public function resolve(Principal $principal, string $workspaceId, string $sessionId, bool $lock = false, ?string $clientScope = null): object
+    public function resolve(Principal $principal, string $workspaceId, string $sessionId, bool $lock = false, ?string $clientScope = null, ?callable $workspaceResolver = null): object
     {
-        $workspace = $this->access->resolve($principal, $workspaceId, write: true);
+        $workspace = $workspaceResolver ? $workspaceResolver(false) : $this->access->resolve($principal, $workspaceId, write: true);
         $query = DB::table('fms_upload_sessions')->where('workspace_id', $workspace->id)->where('principal_key', $principal->key())->where('public_id', $sessionId)->where('client_scope', $clientScope);
         $row = ($lock ? $query->lockForUpdate() : $query)->first();
         abort_if($row === null, 404);
@@ -134,7 +149,7 @@ final class UploadSessions
         }
 
         return ['id' => $row->public_id, 'state' => $row->state, 'transport' => $row->transport, 'chunkBytes' => $row->chunk_bytes, 'size' => $row->size_bytes,
-            'acceptedParts' => DB::table('fms_upload_parts')->where('session_id', $row->id)
+            'acceptedParts' => $row->state === 'completed' ? range(0, $row->part_count - 1) : DB::table('fms_upload_parts')->where('session_id', $row->id)
                 ->when($row->transport === S3Multipart::TRANSPORT, fn ($query) => $query->whereNotNull('provider_etag'))
                 ->orderBy('part_index')->pluck('part_index')->all(),
             'entry' => $entry === null ? null : $this->entries->card($entry)];
@@ -225,10 +240,10 @@ final class UploadSessions
     }
 
     /** @param resource $input */
-    public function part(Principal $principal, string $workspaceId, string $sessionId, int $index, mixed $input, ?string $expectedHash, ?string $clientScope = null): void
+    public function part(Principal $principal, string $workspaceId, string $sessionId, int $index, mixed $input, ?string $expectedHash, ?string $clientScope = null, ?callable $workspaceResolver = null): void
     {
-        DB::transaction(function () use ($principal, $workspaceId, $sessionId, $index, $input, $expectedHash, $clientScope): void {
-            $row = $this->resolve($principal, $workspaceId, $sessionId, lock: true, clientScope: $clientScope);
+        DB::transaction(function () use ($principal, $workspaceId, $sessionId, $index, $input, $expectedHash, $clientScope, $workspaceResolver): void {
+            $row = $this->resolve($principal, $workspaceId, $sessionId, lock: true, clientScope: $clientScope, workspaceResolver: $workspaceResolver);
             abort_unless($row->transport === 'local' && $row->state === 'uploading' && $index >= 0 && $index < $row->part_count, 409, 'Upload part is not accepted in this state.');
             $expectedSize = min($row->chunk_bytes, $row->size_bytes - $index * $row->chunk_bytes);
             $existing = DB::table('fms_upload_parts')->where('session_id', $row->id)->where('part_index', $index)->first();
@@ -242,23 +257,20 @@ final class UploadSessions
                 return;
             }
             try {
-                $part = $this->store()->write($sessionId, $index, $input, $expectedSize);
+                $part = $this->store()->write($sessionId, $index, $input, $expectedSize, $expectedHash);
             } catch (\InvalidArgumentException $error) {
                 abort(422, $error->getMessage());
-            }
-            if ($expectedHash !== null) {
-                abort_unless(hash_equals($expectedHash, $part['sha256']), 422, 'Upload part checksum mismatch.');
             }
             DB::table('fms_upload_parts')->insert(['session_id' => $row->id, 'part_index' => $index, 'size_bytes' => $part['size'], 'sha256' => $part['sha256']]);
             DB::table('fms_upload_sessions')->where('id', $row->id)->increment('received_bytes', $part['size'], ['updated_at' => now()]);
         });
     }
 
-    public function complete(Principal $principal, string $workspaceId, string $sessionId, ?string $clientScope = null, ?callable $authorizePublish = null): object
+    public function complete(Principal $principal, string $workspaceId, string $sessionId, ?string $clientScope = null, ?callable $authorizePublish = null, ?callable $workspaceResolver = null, ?Principal $activityActor = null): object
     {
         $token = bin2hex(random_bytes(32));
-        $row = DB::transaction(function () use ($principal, $workspaceId, $sessionId, $token, $clientScope): object {
-            $row = $this->resolve($principal, $workspaceId, $sessionId, lock: true, clientScope: $clientScope);
+        $row = DB::transaction(function () use ($principal, $workspaceId, $sessionId, $token, $clientScope, $workspaceResolver): object {
+            $row = $this->resolve($principal, $workspaceId, $sessionId, lock: true, clientScope: $clientScope, workspaceResolver: $workspaceResolver);
             if ($row->state === 'completed') {
                 return $row;
             }
@@ -304,6 +316,9 @@ final class UploadSessions
             }
         };
         $afterPublish = function (object $entry) use ($row): void {
+            if ($row->transport === S3Multipart::TRANSPORT) {
+                DB::table('fms_upload_parts')->where('session_id', $row->id)->delete();
+            }
             DB::table('fms_upload_sessions')->where('id', $row->id)->update([
                 'entry_id' => $entry->id, 'state' => 'completed', 'lease_token' => null, 'lease_expires_at' => null, 'updated_at' => now(),
                 ...($row->transport === S3Multipart::TRANSPORT ? ['cleaned_at' => now()] : []),
@@ -316,9 +331,9 @@ final class UploadSessions
                 abort_if($row->size_bytes > $this->policy()['maxBytes'], 422, 'Upload size does not match the policy.');
                 $this->multipart->finish($row, $parts->all());
                 $verified = $this->multipart->verify($row, $parts->all());
-                $workspace = $this->access->resolve($principal, $workspaceId, write: true);
+                $workspace = $workspaceResolver ? $workspaceResolver(false) : $this->access->resolve($principal, $workspaceId, write: true);
                 abort_unless($workspace->disk === $row->disk, 409, 'Upload destination changed after this session was created.');
-                $entry = $this->uploads->publishVerifiedObject($workspace, $principal, $row->parent_id, $row->name, $verified['mime'], $row->size_bytes, $verified['sha256'], $row->version_id, $row->object_key, $beforePublish, $afterPublish);
+                $entry = $this->uploads->publishVerifiedObject($workspace, $principal, $row->parent_id, $row->name, $verified['mime'], $row->size_bytes, $verified['sha256'], $row->version_id, $row->object_key, $beforePublish, $afterPublish, workspaceResolver: $workspaceResolver, activityActor: $activityActor);
                 $entry->workspace_public_id = $workspaceId;
 
                 return $entry;
@@ -326,15 +341,16 @@ final class UploadSessions
             $path = $this->store()->assemble($sessionId, $parts);
             $file = new UploadedFile($path, $row->name, null, null, true);
             abort_unless($file->getSize() === $row->size_bytes && $file->getSize() <= $this->policy()['maxBytes'], 422, 'Upload size does not match the policy.');
-            $workspace = $this->access->resolve($principal, $workspaceId, write: true);
+            $workspace = $workspaceResolver ? $workspaceResolver(false) : $this->access->resolve($principal, $workspaceId, write: true);
             $entry = $this->uploads->execute(
                 $workspace, $principal, $row->parent_id, $file, 'chunk-session-'.$sessionId,
                 $beforePublish,
                 $afterPublish,
+                workspaceResolver: $workspaceResolver,
+                activityActor: $activityActor,
             );
             try {
-                $this->store()->clear($sessionId);
-                DB::table('fms_upload_sessions')->where('id', $row->id)->update(['cleaned_at' => now()]);
+                $this->cleanup($row);
             } catch (\Throwable $error) {
                 report($error);
             }
@@ -353,10 +369,10 @@ final class UploadSessions
         }
     }
 
-    public function cancel(Principal $principal, string $workspaceId, string $sessionId, ?string $clientScope = null): void
+    public function cancel(Principal $principal, string $workspaceId, string $sessionId, ?string $clientScope = null, ?callable $workspaceResolver = null): void
     {
-        $row = DB::transaction(function () use ($principal, $workspaceId, $sessionId, $clientScope): object {
-            $workspace = $this->access->resolve($principal, $workspaceId, write: true);
+        $row = DB::transaction(function () use ($principal, $workspaceId, $sessionId, $clientScope, $workspaceResolver): object {
+            $workspace = $workspaceResolver ? $workspaceResolver(false) : $this->access->resolve($principal, $workspaceId, write: true);
             $row = DB::table('fms_upload_sessions')->where('workspace_id', $workspace->id)->where('principal_key', $principal->key())->where('public_id', $sessionId)->where('client_scope', $clientScope)->lockForUpdate()->first();
             abort_if($row === null, 404);
             $finalizing = $row->state === 'finalizing' && ($row->transport !== S3Multipart::TRANSPORT || strtotime($row->lease_expires_at) > time());

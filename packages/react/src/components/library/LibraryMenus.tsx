@@ -1,4 +1,5 @@
 import {Button, Dropdown, Label} from '@heroui/react';
+import type {RefObject} from 'react';
 import {AddCircleIcon, ArrowDown01Icon, FolderAddIcon, GridViewIcon, Layout01Icon, ListViewIcon, Upload04Icon,Note01Icon} from '@hugeicons/core-free-icons';
 import {Icon, type Messages} from '../../ui';
 
@@ -18,11 +19,22 @@ export function LayoutControl({layout, onChange, portal, t}: {layout: LibraryLay
   </Dropdown>;
 }
 
-export function UploadMenu({upload, folder, portal, t}: {upload: () => void; folder?: (() => void) | undefined; portal: HTMLDivElement; t: Messages}) {
-  return <Dropdown>
-    <Button size="sm" variant="tertiary" className="fms-soft-action" aria-label={t.uploadMenu}><Icon icon={Upload04Icon}/>{t.uploadMenu}<Icon icon={ArrowDown01Icon} size={16}/></Button>
-    <Dropdown.Popover placement="bottom end" UNSTABLE_portalContainer={portal}>
-      <Dropdown.Menu aria-label={t.uploadMenu} onAction={key => {if (key === 'file') upload(); else if (key === 'folder') folder?.();}}>
+type ExternalUploadTrigger = {
+  ref: RefObject<HTMLElement>;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  focus: 'first' | 'last';
+};
+
+export function UploadMenu({upload, folder, portal, t, trigger}: {upload: () => void; folder?: (() => void) | undefined; portal: HTMLDivElement; t: Messages; trigger?: ExternalUploadTrigger}) {
+  return <Dropdown {...(trigger&&{isOpen:trigger.open,onOpenChange:trigger.setOpen})}>
+    {!trigger&&<Button size="sm" variant="tertiary" className="fms-soft-action" aria-label={t.uploadMenu}><Icon icon={Upload04Icon}/>{t.uploadMenu}<Icon icon={ArrowDown01Icon} size={16}/></Button>}
+    <Dropdown.Popover className="fms-upload-menu" placement="bottom end" UNSTABLE_portalContainer={portal}
+      {...(trigger&&{triggerRef:trigger.ref,isOpen:trigger.open,onOpenChange:trigger.setOpen})}>
+      <Dropdown.Menu aria-label={t.uploadMenu} {...(trigger&&{autoFocus:trigger.focus})} onAction={key => {
+        if (key === 'file') upload(); else if (key === 'folder') folder?.();
+        trigger?.setOpen(false);
+      }}>
         <Dropdown.Item id="file" textValue={t.upload}><Icon icon={Upload04Icon}/><Label>{t.upload}</Label></Dropdown.Item>
         {folder && <Dropdown.Item id="folder" textValue={t.uploadFolder}><Icon icon={FolderAddIcon}/><Label>{t.uploadFolder}</Label></Dropdown.Item>}
       </Dropdown.Menu>

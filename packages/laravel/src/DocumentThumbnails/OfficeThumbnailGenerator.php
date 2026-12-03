@@ -58,20 +58,31 @@ final class OfficeThumbnailGenerator implements ThumbnailGenerator
         }
         try {
             $extension = $profile['source_extension'] ?? '';
-            if (! in_array($extension, ['docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp'], true)) {
-                throw new RuntimeException('document_format_unsupported');
-            }
+            $filter = match ($extension) {
+                'docx', 'odt' => 'writer_pdf_Export',
+                'xlsx', 'ods' => 'calc_pdf_Export',
+                'pptx', 'odp' => 'impress_pdf_Export',
+                default => throw new RuntimeException('document_format_unsupported'),
+            };
+            $pdf = 'pdf:'.$filter.':{"PageRange":{"type":"string","value":"1"}}';
             if (! copy($sourcePath, $directory.'/source.'.$extension)) {
                 throw new RuntimeException('document_temp_failed');
             }
             $binary = config('media-studio.processing.document_thumbnails.office_binary', 'soffice');
+            $deadline = hrtime(true) + $profile['timeout'] * 1_000_000_000;
             app(ProcessExecutor::class)->writeFile(
-                [$binary, '-env:UserInstallation=file://'.$directory.'/profile', '--headless', '--nologo', '--nodefault', '--nofirststartwizard', '--convert-to', 'pdf', '--outdir', $directory, $directory.'/source.'.$extension],
+                [$binary, '-env:UserInstallation=file://'.$directory.'/profile', '--headless', '--nologo', '--nodefault', '--nofirststartwizard', '--convert-to', $pdf, '--outdir', $directory, $directory.'/source.'.$extension],
                 $profile['timeout'],
                 $directory.'/source.pdf',
                 33554432,
                 'document_render_failed',
             );
+
+            $secondsLeft = intdiv($deadline - hrtime(true), 1_000_000_000);
+            if ($secondsLeft < 1) {
+                throw new RuntimeException('document_render_timeout');
+            }
+            $profile['timeout'] = $secondsLeft;
 
             return app(PdfThumbnailGenerator::class)->rasterize($directory.'/source.pdf', $profile);
         } finally {

@@ -7,6 +7,7 @@ use UseFlex\MediaStudio\Http\SharingController;
 
 Route::get('workspaces/{workspace}/shares', [SharingController::class, 'index'])->whereUlid('workspace');
 Route::post('workspaces/{workspace}/shares', [SharingController::class, 'store'])->whereUlid('workspace');
+Route::get('workspaces/{workspace}/shares/upload-options', [SharingController::class, 'uploadOptions'])->whereUlid('workspace');
 Route::get('workspaces/{workspace}/shares/{share}/entries', [SharingController::class, 'roots'])->whereUlid(['workspace', 'share']);
 Route::patch('workspaces/{workspace}/shares/{share}', [SharingController::class, 'update'])->whereUlid(['workspace', 'share']);
 Route::post('workspaces/{workspace}/shares/{share}/rotate', [SharingController::class, 'rotate'])->whereUlid(['workspace', 'share']);

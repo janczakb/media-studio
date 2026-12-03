@@ -16,12 +16,30 @@ Guest uploads are optional and disabled by default. Enable them globally, then t
     'guest_upload_max_kilobytes' => 25600,
     'guest_upload_max_total_bytes' => 1073741824,
     'guest_upload_max_files' => 1000,
+    'guest_upload_max_folders' => 250,
 ],
 ```
 
-Guests can upload into that folder or its shared subfolders without an account. The file must meet the workspace's allowed extensions and MIME checks, and the smaller of the guest and normal upload size limits applies. Total bytes and file count are capped per link; these lifetime counters do not decrease when files are deleted. Passwords, expiry, revocation, creator permissions and tenant access are checked again before the file is published. Uploads are recorded as guest activity associated with the link.
+In the link editor, open **Advanced upload settings** to set a maximum file size in MiB, choose allowed extensions, or turn off **Upload folder**. For example, select **.pdf** under **Documents** and **.jpg** and **.png** under **Images** to collect proofs and images. The searchable list groups every extension allowed by the workspace and the installation by file category. Clearing the selection inherits the workspace policy. The effective policy combines the link, workspace, and installation limits. Studio checks the file's actual MIME type before publishing it.
 
-The link creator receives an in-app notification when a guest uploads a file. Guests can choose up to ten files at once. Studio sends them one at a time. If a submission stops, submit again on the same page to retry the remaining files. Without JavaScript the form accepts one file at a time. Byte-level resume and folder uploads are unavailable on guest links. Rate limiting should use a shared cache such as Redis when running multiple application instances.
+Guests use **Upload → Upload files** in the portal toolbar. **Upload → Upload folder** preserves nested paths in browsers that support directory selection. It requires the link creator to have permission to create folders. In the bottom-right **Uploads** panel, guests can monitor progress, pause and resume chunked transfers while the portal is open, retry failed items, or cancel uploads. With JavaScript off, the toolbar form accepts one file per submission.
+
+When chunked uploads are enabled in both server and workspace settings, eligible files are sent in parts. Guest chunks go through Studio and the accepted original is saved to the workspace disk, including S3-backed disks. Guest links use server-staged chunks. Configure the same shared staging and rate-limiting infrastructure used for application uploads in a multi-instance deployment.
+
+Each link has lifetime limits for uploaded bytes, files and newly created directories. Deleting an item does not restore its quota. Studio rechecks expiry, revocation, password grants, tenant access and the creator’s permission before publication. A completed file produces guest activity and a notification for the link creator.
+
+The management API accepts the same settings on share creation and update:
+
+```json
+{
+  "allowUpload": true,
+  "uploadPolicy": {
+    "maxFileMiB": 20,
+    "extensions": ["pdf", "jpg", "png"],
+    "allowFolders": false
+  }
+}
+```
 
 ## Verify a submission
 

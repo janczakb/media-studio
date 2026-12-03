@@ -31,7 +31,7 @@ import {useWorkspaceDirectory} from './components/layout/useWorkspaceDirectory';
 import {IntegrationsPage} from './components/integrations/IntegrationsPage';
 import {AiPage} from './components/ai/AiPage';
 import type {AiConfiguration} from './contracts';
-import type {LibraryScope} from './application-files';
+import type {ApplicationFilesTransport, LibraryScope} from './application-files';
 import {ApplicationFilesPage} from './components/management/ApplicationFilesPage';
 import {StudioHttpError} from './http';
 import {fileCaption,fileNameParts} from './file-caption';
@@ -45,6 +45,8 @@ import type {BrowseQuery, BrowseFilters, BrowseSort, BrowseDirection, Entry, Ent
 import {appendPage} from './window';
 import {randomId} from './random-id';
 import {useMarquee} from './components/selection/useMarquee';
+import {AdministrationPage} from './components/management/AdministrationPage';
+import {useManagementMessages} from './components/management/shared';
 import {SharesPage, TrashPage, TagsPage, NotificationsPage, ShareDialog} from './components/management';
 import {NavRail, type NavigationSection} from './components/layout/NavRail';
 import {FilePreview, type PreviewAnchor} from './components/library/FilePreview';
@@ -115,6 +117,7 @@ export function StudioApp(props: AppProps) {
     } catch { return {}; }
   });
   const {locale:language,messages:t,requestLocale}=useStudioLocalization();
+  const adminMessages=useManagementMessages();
   const locale=language;
   const [searchOpen,setSearchOpen]=useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -192,23 +195,49 @@ export function StudioApp(props: AppProps) {
   const [assistantRevision,setAssistantRevision]=useState(0);
   const assistantMutation=useCallback(()=>setAssistantRevision(v=>v+1),[]);
   const [attempt, setAttempt] = useState(0);
-  const {workspaceIdentity,workspaces, setWorkspaces,multipleEnabled, appearance:serverAppearance,viewer,canCreate, loading, error} = useWorkspaceDirectory(props, location.workspace, attempt);
+  const {workspaceIdentity,workspaces, setWorkspaces,multipleEnabled, appearance:serverAppearance,viewer,canAdminister,canCreate, loading, error} = useWorkspaceDirectory(props, location.workspace, attempt);
   const view = location.view;
   const management = transport.management;
-  const managedView = view === 'integrations' || view === 'ai' || view === 'application' || view === 'members' || view === 'shares' || view === 'tags' || view === 'notifications' || (view === 'trash' && !!management?.trashReport);
-  const [canApplicationFiles,setCanApplicationFiles] = useState(false);
+  const managedView = view === 'administration' || view === 'integrations' || view === 'ai' || view === 'application' || view === 'members' || view === 'shares' || view === 'tags' || view === 'notifications' || (view === 'trash' && !!management?.trashReport);
+  const applicationFiles = props.mode === 'picker' ? undefined : transport.applicationFiles;
+  const [sourceCatalog,setSourceCatalog] = useState<Awaited<ReturnType<ApplicationFilesTransport['sources']>> | null>(null);
+  const [sourceError,setSourceError] = useState('');
+  const [sourceAttempt,setSourceAttempt] = useState(0);
+  const catalogFetchedAt = useRef<number | null>(null);
+  const previousSources = useRef(applicationFiles);
+  const canApplicationFiles = sourceCatalog?.enabled === true;
   const [sourcesReady,setSourcesReady] = useState(false);
   const [aiReady,setAiReady] = useState(false);
   const [libraryReady,setLibraryReady] = useState(false);
   const markLibraryReady = useCallback(() => setLibraryReady(true), []);
+  const reloadSources = useCallback(() => setSourceAttempt(value => value + 1), []);
   useEffect(() => {
     const controller = new AbortController();
-    setCanApplicationFiles(false);setSourcesReady(false);
-    if (props.mode !== 'picker' && transport.applicationFiles) {
-      void transport.applicationFiles.sources(controller.signal).then(value => {if(!controller.signal.aborted)setCanApplicationFiles(value.enabled);}).catch(() => {}).finally(()=>{if(!controller.signal.aborted)setSourcesReady(true);});
-    } else setSourcesReady(true);
+    catalogFetchedAt.current = null;
+    if (previousSources.current !== applicationFiles) {
+      previousSources.current = applicationFiles;
+      setSourceCatalog(null);
+    }
+    setSourceError('');
+    if (!applicationFiles) {
+      setSourcesReady(true);
+      return;
+    }
+    void applicationFiles.sources(controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      catalogFetchedAt.current = Date.now();
+      setSourceCatalog(result);
+    }).catch(error => {
+      if (!controller.signal.aborted) setSourceError(errorText(error));
+    }).finally(() => {
+      if (!controller.signal.aborted) setSourcesReady(true);
+    });
     return () => controller.abort();
-  }, [transport,props.mode]);
+  }, [applicationFiles,sourceAttempt]);
+  useEffect(() => {
+    const fetched = catalogFetchedAt.current;
+    if (view === 'application' && fetched !== null && Date.now() - fetched >= 30_000) reloadSources();
+  }, [view,reloadSources]);
   const viewerProfile=props.user??{...(viewer.name?{name:viewer.name}:{}),...(viewer.email?{email:viewer.email}:{}),...(viewer.avatarUrl?{avatarUrl:viewer.avatarUrl}:{})};
   const primaryColor=props.primaryColor??serverAppearance.primaryColor??'#0866ff';
   useLayoutEffect(()=>{
@@ -465,7 +494,7 @@ export function StudioApp(props: AppProps) {
     void transport.visit(workspace,entry,controller.signal).catch(()=>{}).finally(()=>visits.current.delete(controller));
   },[transport]);
   const onApplicationPreview = useCallback((file:string|null,replace=false)=>setRoute({...locationRef.current,workspace:null,file},replace),[setRoute]);
-  const viewLabel = view==='tags' ? t.tagDirectory : t[view];
+  const viewLabel = view==='administration' ? adminMessages.adminTitle : view==='tags' ? t.tagDirectory : t[view];
   const title = view==='files'?path.at(-1)?.name??viewLabel:viewLabel;
   const isPicker = props.mode === 'picker';
   const pickerAccepts=useCallback((entry:Entry)=>!props.pickerMimeTypes||props.pickerMimeTypes.some(type=>type===entry.mimeType||(type.endsWith('/*')&&entry.mimeType?.startsWith(type.slice(0,-1)))),[props.pickerMimeTypes]);
@@ -531,8 +560,9 @@ export function StudioApp(props: AppProps) {
     <ContextSidebar section={panelSection} view={view} folderTree={props.layout?.folderTree===false?null:folderTree} folderPath={path} collapsedPath={collapsedPath} selectedFolder={location.folder} preferenceKey={preferenceKey} onFolder={(folder:FolderSummary)=>{setSection('library');setSearch('');changeFolder(folderTree?.pathTo(folder)??[folder]);setSidebarOpen(false);}} canApplicationFiles={canApplicationFiles} transport={transport} management={management} workspaces={workspaces} activeId={activeId} canCreate={canCreate} locale={locale} portalContainer={portalContainer} t={t}
       onView={navigateView} onWorkspace={id=>{setRoute({...location, view:view==='application'?'files':view, workspace:id, folder:null, file:null});setPath([]);setSearch('');setSidebarOpen(false);}}
       onCreate={()=>{setWorkspaceDialog(true);setSidebarOpen(false);}} onSaved={updated=>setWorkspaces(current=>current.map(item=>item.id===updated.id?updated:updated.isDefault?{...item,isDefault:false}:item))}/> : null;
-  return <ShortcutContext value={shortcuts}><TimePreferences zone={preferences.autoTimezone===false&&validTimeZone(preferences.timezone)?preferences.timezone:browserTimeZone()} locale={language}><AssistantBoundary userName={props.user?.name??(t.assistantYou)} onMutation={assistantMutation} onAction={assistantAction} configuration={aiInfo?.assistant} transport={transport.assistant} workspace={activeId??null} file={location.file} folder={location.folder} portal={portalContainer} locale={locale} identity={props.user?.email??'session'}><StudioShell libraryScrollRef={libraryScrollViewport} scrollLibrary={!managedView&&!!active&&view!=='photos'} pickerPreviewLayer={isPicker&&<div className="fms-picker-preview-layer" ref={setPickerPreviewLayer}/>} preferenceKey={preferenceKey} picker={isPicker} panel={panel} panelKey={customPanel?.id ?? panelSection} panelLabel={customPanel?.label ?? (panelSection==='library'?t.library:t.workspaces)} panelWidth={viewLayout.panelWidth} open={sidebarOpen} onOpenChange={setSidebarOpen} closeLabel={t.closeNavigation} openLabel={t.openNavigation}
+  return <ShortcutContext value={shortcuts}><TimePreferences zone={preferences.autoTimezone===false&&validTimeZone(preferences.timezone)?preferences.timezone:browserTimeZone()} locale={language} hourCycle={props.hourCycle===undefined?active?.hourCycle??null:props.hourCycle}><AssistantBoundary userName={props.user?.name??(t.assistantYou)} onMutation={assistantMutation} onAction={assistantAction} configuration={aiInfo?.assistant} transport={transport.assistant} workspace={activeId??null} file={location.file} folder={location.folder} portal={portalContainer} locale={locale} identity={props.user?.email??'session'}><StudioShell libraryScrollRef={libraryScrollViewport} scrollLibrary={!managedView&&!!active&&view!=='photos'} pickerPreviewLayer={isPicker&&<div className="fms-picker-preview-layer" ref={setPickerPreviewLayer}/>} preferenceKey={preferenceKey} picker={isPicker} panel={panel} panelKey={customPanel?.id ?? panelSection} panelLabel={customPanel?.label ?? (panelSection==='library'?t.library:t.workspaces)} panelWidth={viewLayout.panelWidth} open={sidebarOpen} onOpenChange={setSidebarOpen} closeLabel={t.closeNavigation} openLabel={t.openNavigation}
     rail={viewLayout.rail&&<NavRail section={section} items={props.layout?.navigation===false?undefined:props.layout?.navigation?.items} onNavigate={next=>{if(hideSidebar||view==='application')navigateView('files');navigateSection(next);}} view={view}
+      administrationLabel={adminMessages.adminTitle} canAdministration={canAdminister&&!!management?.administration}
       canIntegrations={!!transport.integrations&&!!active&&active.permissions?.['integrations.view']!==false} canAi={!!aiInfo} canSettings={!active||active.permissions?.['settings.view']!==false||active.permissions?.['notifications.view']!==false} canMembers={!!active&&active.permissions?.['members.view']===true} onView={next=>{setSection('library');navigateView(next);}} onSettings={()=>setSettingsOpen(true)} canShare={!!management?.shares&&!!active&&active.permissions?.['shares.view']!==false} unreadCount={inbox.unread} canNotify={!!management?.notifications&&!!active&&active.permissions?.['notifications.view']!==false} labels={t} portal={portalContainer}
       logoUrl={props.branding?.logoUrl??new URL('./studio-mark.svg',import.meta.url).href} logoLabel={props.branding?.logoLabel??'FLEX Media Studio'} logoHref={props.branding?.logoHref}/>}
     header={navigation=>viewLayout.header&&
@@ -558,7 +588,7 @@ export function StudioApp(props: AppProps) {
       onSaved={(workspace, value) => {setPolicy({workspace, value}); queue?.invalidatePolicy(workspace);}} onClose={() => setSettingsOpen(false)}/>}
     {workspaceDialog&&<WorkspaceCreateDialog directoryWorkspace={active?.id} identityEnabled={workspaceIdentity} portal={portalContainer} transport={transport} onClose={()=>setWorkspaceDialog(false)} onCreated={w=>{setWorkspaces(list=>list.some(item=>item.id===w.id)?list:[...list,w]);setRoute({...location,workspace:w.id,folder:null,file:null,view:'files'});setPath([]);setSearch('');}}/>}
     </>}>
-      {view==='integrations'&&!isPicker ? <IntegrationsPage key={activeId??'none'} workspace={activeId} workspaces={workspaces} transport={transport} locale={locale} portal={portalContainer} search={debouncedSearch} detail={location.integration??null} onDetail={integration=>setRoute({...location,integration,file:null})} onAi={aiTab=>setRoute({...location,view:'ai',aiTab,file:null,folder:null})} onWorkspace={workspace=>setRoute({...location,workspace,file:null,folder:null})}/> : view==='ai'&&!isPicker ? <AiPage initialSection={location.aiTab??'connection'} workspace={activeId} transport={transport} info={aiInfo} error={transport.aiInfo?aiError:(t.assistantUnavailable)} onRetry={()=>setAiAttempt(n=>n+1)} locale={locale} portal={portalContainer}/> : view==='application'&&!isPicker&&transport.applicationFiles ? <ApplicationFilesPage portal={portalContainer} transport={transport.applicationFiles} locale={locale} sourceId={location.source??null} folderId={location.applicationFolder??null} search={debouncedSearch} onNavigate={(source,applicationFolder)=>setRoute({...location,view:'application',workspace:null,folder:null,file:null,source,applicationFolder})}
+      {view==='administration'&&!isPicker ? (canAdminister&&management?.administration ? <AdministrationPage transport={management.administration} portal={portalContainer} locale={locale}/> : <div className="fms-centered" role={loading?'status':'alert'}>{loading?t.loading:adminMessages.adminDenied}</div>) : view==='integrations'&&!isPicker ? <IntegrationsPage key={activeId??'none'} workspace={activeId} workspaces={workspaces} transport={transport} locale={locale} portal={portalContainer} search={debouncedSearch} detail={location.integration??null} onDetail={integration=>setRoute({...location,integration,file:null})} onAi={aiTab=>setRoute({...location,view:'ai',aiTab,file:null,folder:null})} onWorkspace={workspace=>setRoute({...location,workspace,file:null,folder:null})}/> : view==='ai'&&!isPicker ? <AiPage initialSection={location.aiTab??'connection'} workspace={activeId} transport={transport} info={aiInfo} error={transport.aiInfo?aiError:(t.assistantUnavailable)} onRetry={()=>setAiAttempt(n=>n+1)} locale={locale} portal={portalContainer}/> : view==='application'&&!isPicker&&transport.applicationFiles ? <ApplicationFilesPage portal={portalContainer} transport={transport.applicationFiles} catalog={sourceCatalog} sourceError={sourceError} onRetrySources={reloadSources} locale={locale} sourceId={location.source??null} folderId={location.applicationFolder??null} search={debouncedSearch} onNavigate={(source,applicationFolder)=>setRoute({...location,view:'application',workspace:null,folder:null,file:null,source,applicationFolder})}
         renderLibrary={parameters=><Library onSearch={()=>setSearchOpen(true)} key={JSON.stringify([location.source??null,parameters.scope.id,parameters.query])} {...props} user={viewerProfile} onInitialReady={markLibraryReady} locale={locale} transport={parameters.transport} scope={parameters.scope} query={parameters.query}
           routeFile={location.file} onPreviewRoute={onApplicationPreview} previewLink={undefined} accept={undefined} queue={null} comments={false}
           onSourceImportComplete={onSourceImportComplete} onTransferComplete={onTransferComplete} onNavigate={parameters.onNavigate} recordVisit={()=>{}} t={t}
@@ -684,7 +714,7 @@ function Library(props: AppProps & {compactLayoutAnchor?:React.RefObject<(() => 
       displayedFile.current = entry.id;
       previewActive.current = true;
       if(entry.mediaType==='note'){setNoteDialog({entry});return;}
-      setPreview({entry, rect: null, source: null});
+      setPreview({entry, details: entry, rect: null, source: null});
     }).catch(() => {
       if (controller.signal.aborted) return;
       displayedFile.current = null;
@@ -893,39 +923,62 @@ function Library(props: AppProps & {compactLayoutAnchor?:React.RefObject<(() => 
     setUploadRefresh(false);
     void load('next',null,true);
   },[load,loading,preview,uploadRefresh]);
+  const pendingStatusIds = !preview && !navigationPending ? visible
+    .flatMap(row => rowEntries[row.index]?.entries ?? [])
+    .filter(item => item.renditionsRefreshing || item.thumbnailState === 'queued' || item.thumbnailState === 'processing'
+      || item.previewState === 'queued' || item.previewState === 'processing')
+    .map(item => item.id) : [];
+  const statusKey = pendingStatusIds.length ? JSON.stringify([...new Set(pendingStatusIds)].slice(0,120).sort()) : '';
   useEffect(()=>{
-    if(preview||navigationPending)return;
-    const ids=visible.flatMap(row=>rowEntries[row.index]?.entries??[]).filter(item=>item.renditionsRefreshing||[item.thumbnailState,item.previewState].some(state=>state==='queued'||state==='processing')).map(item=>item.id);
-    if(ids.length===0||!transport.status)return;
-    const controller=new AbortController();
-    let timer:ReturnType<typeof setTimeout>;
-    const refresh=async()=>{
-      try{
-        if(document.visibilityState==='hidden')return;
-        const result=await transport.status(workspace.id,ids.slice(0,120),controller.signal,query.thumbnailPreset?{thumbnailPreset:query.thumbnailPreset}:undefined);
-        if(controller.signal.aborted)return;
-        const previousEntries=new Map(items.map(item=>[item.id,item]));
-        const updates=new Map(result.items.filter(item=>{
-          if(workspace.kind!=='application')return true;
-          const previous=previousEntries.get(item.id);
-          return previous?.versionId!==item.versionId||previous?.thumbnailState!==item.thumbnailState||previous?.thumbnailUrl!==item.thumbnailUrl;
-        }).map(item=>[item.id,item]));
-        if(updates.size===0)return;
-        setPages(previous=>previous.map(page=>({...page,items:page.items.map(item=>{
-          const updated=updates.get(item.id);
-          if(!updated||updated.revision<item.revision)return item;
-          const starred=favoriteOverrides.current.get(item.id);
-          return starred===undefined?{...item,...updated}:{...item,...updated,starred};
-        })})));
-      }catch{
+    if (!statusKey || !transport.status) return;
+    const ids = JSON.parse(statusKey) as string[];
+    const status = transport.status;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let pending = false;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!controller.signal.aborted && !document.hidden && !pending) timer = setTimeout(() => void refresh(),2500);
+    };
+    const refresh = async () => {
+      if (document.hidden || controller.signal.aborted || pending) return;
+      pending = true;
+      try {
+        const result = await status.call(transport,workspace.id,ids,controller.signal,query.thumbnailPreset?{thumbnailPreset:query.thumbnailPreset}:undefined);
+        if (controller.signal.aborted || result.items.length === 0) return;
+        const updates = new Map(result.items.map(item => [item.id,item]));
+        setPages(previous => {
+          let changed = false;
+          const pages = previous.map(page => {
+            let changedPage = false;
+            const items = page.items.map(item => {
+              const updated = updates.get(item.id);
+              if (!updated || updated.revision < item.revision) return item;
+              const starred = favoriteOverrides.current.get(item.id);
+              const patch = starred === undefined ? updated : {...updated,starred};
+              if (Object.entries(patch).every(([key,value]) => item[key as keyof Entry] === value)) return item;
+              changedPage = changed = true;
+              return {...item,...patch};
+            });
+            return changedPage ? {...page,items} : page;
+          });
+          return changed ? pages : previous;
+        });
+      } catch {
         // Keep rendered thumbnails and retry transient processing status errors.
-      }finally{
-        if(!controller.signal.aborted)timer=setTimeout(()=>void refresh(),2500);
+      } finally {
+        pending = false;
+        schedule();
       }
     };
-    timer=setTimeout(()=>void refresh(),2500);
-    return()=>{clearTimeout(timer);controller.abort();};
-  },[items,visible,rowEntries,preview,navigationPending,transport,workspace.id,query.thumbnailPreset]);
+    document.addEventListener('visibilitychange',schedule);
+    schedule();
+    return () => {
+      document.removeEventListener('visibilitychange',schedule);
+      clearTimeout(timer);
+      controller.abort();
+    };
+  },[statusKey,transport,workspace.id,query.thumbnailPreset]);
   const changed = useCallback((entry:Entry)=>{
     setPages(previous=>previous.map(page=>({...page,items:page.items.map(item=>item.id===entry.id?{...item,...entry}:item)})));
     setInspect(current=>current?.id===entry.id?{...current,...entry}:current);
@@ -1266,7 +1319,10 @@ function Library(props: AppProps & {compactLayoutAnchor?:React.RefObject<(() => 
       canWrite={false} allowDownload={workspace.permissions?.['files.download']!==false} showTrash={false} allowTrash={false}
       onClose={closePreview} onNavigateEntry={entry=>{displayedFile.current=entry.id;onPreviewRoute(entry.id,true);}}
       onChanged={changed} onTrash={setTrash} toggleFavorite={undefined} pendingFavorites={pendingFavorites}/>) : <FilePreview canManageRights={(workspace.role==='owner'||workspace.role==='admin')&&workspace.permissions?.['rights.manage']===true} actions={entryActions} allowShare={canWrite&&workspace.kind!=='application'&&workspace.permissions?.['shares.manage']!==false} guestUploads={workspace.guestUploads===true} showTrash={workspace.kind!=='application'} allowTrash={workspace.permissions?.['files.trash']!==false} allowDownload={workspace.permissions?.['files.download']!==false} anchor={preview} workspace={workspace.id} query={query} options={{...props,comments:props.comments!==false&&workspace.commentsEnabled!==false&&workspace.permissions?.['comments.view']!==false}} canWrite={canWrite} portal={portalContainer} t={t} onClose={closePreview} onNavigateEntry={entry => {displayedFile.current = entry.id; onPreviewRoute(entry.id, true);}} onChanged={changed} onTrash={setTrash} toggleFavorite={transport.star?toggleFavorite:undefined} pendingFavorites={pendingFavorites}/>}
-    <Modal><Modal.Backdrop isOpen={inspect!==null} onOpenChange={open=>{if(!open)setInspect(null);}} UNSTABLE_portalContainer={portalContainer}><Modal.Container size="md" placement="center"><Modal.Dialog><div ref={setInspectorOverlays}/><Modal.CloseTrigger/><Modal.Header><Modal.Heading>{inspect && fileNameParts(inspect).title}</Modal.Heading></Modal.Header><Modal.Body>{inspect&&<EntryInspector key={inspect.id} canManageRights={(workspace.role==='owner'||workspace.role==='admin')&&workspace.permissions?.['rights.manage']===true} portal={portalContainer} tagPortal={inspectorOverlays??portalContainer} comments={props.comments!==false&&workspace.commentsEnabled!==false&&workspace.permissions?.['comments.view']!==false} entry={inspect} workspace={workspace.id} transport={transport} canWrite={canWrite&&!inspect.trashedAt&&inspect.readOnly!==true} onChanged={changed} t={t}/>}</Modal.Body>{inspect?.trashedAt&&canWrite&&inspect.readOnly!==true&&<Modal.Footer><Button isDisabled={mutating} onPress={()=>{if(!inspect)return;const controller=new AbortController();controllers.current.add(controller);setMutating(true);void transport.restore(workspace.id,inspect.id,inspect.revision,controller.signal).then(()=>{setInspect(null);refresh();}).catch(e=>setError(errorText(e))).finally(()=>{controllers.current.delete(controller);setMutating(false);});}}>{t.restore}</Button></Modal.Footer>}</Modal.Dialog></Modal.Container></Modal.Backdrop></Modal>
+    <Modal><Modal.Backdrop isOpen={inspect!==null} onOpenChange={open=>{if(!open)setInspect(null);}} UNSTABLE_portalContainer={portalContainer}><Modal.Container size="md" placement="center"><Modal.Dialog><div ref={setInspectorOverlays}/><Modal.CloseTrigger/><Modal.Header><Modal.Heading>{inspect && fileNameParts(inspect).title}</Modal.Heading></Modal.Header><Modal.Body>{inspect&&<EntryInspector key={inspect.id} canManageRights={(workspace.role==='owner'||workspace.role==='admin')&&workspace.permissions?.['rights.manage']===true} portal={portalContainer} tagPortal={inspectorOverlays??portalContainer} comments={props.comments!==false&&workspace.commentsEnabled!==false&&workspace.permissions?.['comments.view']!==false} entry={inspect} workspace={workspace.id} transport={transport} canWrite={canWrite&&!inspect.trashedAt&&inspect.readOnly!==true} onChanged={changed} t={t}/>}</Modal.Body>
+      {inspect && !inspect.trashedAt && inspect.readOnly !== true && entryActions.move && <Modal.Footer>
+        <Button variant="secondary" onPress={() => setMove(inspect)}><Icon icon={FolderMoveToIcon}/>{t.move}</Button>
+      </Modal.Footer>}{inspect?.trashedAt&&canWrite&&inspect.readOnly!==true&&<Modal.Footer><Button isDisabled={mutating} onPress={()=>{if(!inspect)return;const controller=new AbortController();controllers.current.add(controller);setMutating(true);void transport.restore(workspace.id,inspect.id,inspect.revision,controller.signal).then(()=>{setInspect(null);refresh();}).catch(e=>setError(errorText(e))).finally(()=>{controllers.current.delete(controller);setMutating(false);});}}>{t.restore}</Button></Modal.Footer>}</Modal.Dialog></Modal.Container></Modal.Backdrop></Modal>
     {dragMoveItems&&<DestinationDialog workspace={workspace.id} transport={transport} portal={portalContainer} t={t}
       excludedIds={dragMoveItems.map(item=>item.id)} onClose={()=>setDragMoveItems(null)}
       submit={(parent,signal)=>moveItems(dragMoveItems,parent,signal)}/>}

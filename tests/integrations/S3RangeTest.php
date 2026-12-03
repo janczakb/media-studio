@@ -91,6 +91,16 @@ final class S3RangeTest extends TestCase
         $url = $this->url($workspaceId, 'entries/'.$entry->public_id.'/versions/'.$version.'/content');
 
         $handler->append(function (CommandInterface $command, RequestInterface $request) use ($key): Result {
+            self::assertSame('HeadObject', $command->getName());
+            self::assertSame('prefix/'.$key, $command['Key']);
+            self::assertFalse($request->hasHeader('Range'));
+
+            return new Result(['ContentLength' => 10]);
+        });
+        $this->head($url, ['Range' => 'bytes=2-5'])->assertOk()
+            ->assertHeader('Content-Length', '10')->assertHeaderMissing('Content-Range');
+
+        $handler->append(function (CommandInterface $command, RequestInterface $request) use ($key): Result {
             self::assertSame('GetObject', $command->getName());
             self::assertSame('prefix/'.$key, $command['Key']);
             self::assertSame('/studio-private/prefix/'.$key, $request->getUri()->getPath());

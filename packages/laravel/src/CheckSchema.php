@@ -15,13 +15,7 @@ final class CheckSchema extends Command
 
     public function handle(Migrator $migrator): int
     {
-        $required = $migrator->getMigrationFiles(__DIR__.'/../database/migrations');
-        $repository = $migrator->getRepository();
-        $applied = $repository->repositoryExists() ? $repository->getRan() : [];
-        $applied = array_fill_keys(array_map(self::migrationKey(...), $applied), true);
-
-        $missing = array_filter(array_keys($required),
-            static fn (string $name): bool => ! isset($applied[self::migrationKey($name)]));
+        $missing = self::missing($migrator);
 
         if ($missing === []) {
             $this->info('All required Media Studio migrations are applied.');
@@ -35,6 +29,16 @@ final class CheckSchema extends Command
         }
 
         return self::FAILURE;
+    }
+
+    public static function missing(Migrator $migrator): array
+    {
+        $required = $migrator->getMigrationFiles(__DIR__.'/../database/migrations');
+        $repository = $migrator->getRepository();
+        $applied = $repository->repositoryExists() ? $repository->getRan() : [];
+        $applied = array_fill_keys(array_map(self::migrationKey(...), $applied), true);
+
+        return array_filter(array_keys($required), static fn (string $name): bool => ! isset($applied[self::migrationKey($name)]));
     }
 
     private static function migrationKey(string $name): string

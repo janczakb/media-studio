@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Symfony\Component\HttpFoundation\Response;
 use UseFlex\MediaStudio\Access\StudioPermissions;
 use UseFlex\MediaStudio\Access\TrustedClientContext;
+use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 
@@ -26,9 +27,14 @@ final class AuthorizeExtension
         $workspace = $request->route('workspace');
         abort_unless($workspace === null || $workspace === $w->public_id, 404);
         $principal = new Principal($token->principal_type, $token->principal_id);
-        $request->setUserResolver(static fn () => app(StudioPermissions::class)->actor($principal));
+        $actor = null;
+        $request->setUserResolver(static function () use ($principal, &$actor) {
+            return $actor ??= app(StudioPermissions::class)->actor($principal);
+        });
+        app(WorkspaceAccess::class)->rememberRead($principal, $w);
         $request->attributes->set(TrustedClientContext::ATTRIBUTE, new TrustedClientContext($principal, TenantIdentity::fromWorkspace($w)));
         $request->attributes->set('fms.extension-token', $token);
+        $request->attributes->set('fms.extension-workspace', $w);
         $request->attributes->set('fms.api-base', ExtensionTokens::prefix());
         try {
             return $next($request)->header('Cache-Control', 'private, no-store');

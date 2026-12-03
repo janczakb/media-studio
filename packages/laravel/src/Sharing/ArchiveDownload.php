@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace UseFlex\MediaStudio\Sharing;
 
 use Generator;
+use HashContext;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -17,6 +19,8 @@ use ZipStream\ZipStream;
 /** Streams indexed originals; it never scans storage or buffers file contents. */
 final class ArchiveDownload
 {
+    private const INSPECTION_BATCH_SIZE = 120;
+
     public function __construct(private SourcePolicy $sources, private Shares $shares) {}
 
     public function response(object $workspace, Principal $principal, array $roots, callable $authorize, string $name): StreamedResponse
@@ -50,28 +54,28 @@ final class ArchiveDownload
         $zip = new ZipStream(outputStream: $output, sendHttpHeaders: false, defaultCompressionMethod: CompressionMethod::STORE);
         $hash = hash_init('sha256');
         $count = 0;
+        $rootIds = array_column($roots, 'id');
         foreach ($this->walk($workspace, $principal, $roots) as [$row, $path]) {
             if ($output === null && connection_aborted()) {
                 throw new \RuntimeException('Archive download was interrupted.');
             }
             abort_if(++$count > $limit, 413);
-            $authorize();
-            $current = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', $row->id)->whereNull('trashed_at')->first();
-            abort_if($current === null || $this->shares->accessible($workspace, $principal, [$current], array_column($roots, 'id')) === [], 404);
-            hash_update($hash, json_encode([$current->id, $current->parent_id, $current->revision, $current->current_version_id, $path], JSON_THROW_ON_ERROR));
+            $currentWorkspace = $authorize() ?? $workspace;
+            $current = $this->archiveEntries($currentWorkspace)->where('e.id', $row->id)->first();
+            abort_if($current === null || $this->shares->accessible($currentWorkspace, $principal, [$current], $rootIds) === [], 404);
+            $this->assertUnchanged($row, $current);
+            $this->hashEntry($hash, $current, $path);
             if ($current->kind === 'folder') {
                 $zip->addFile($path.'/', '');
 
                 continue;
             }
-            $version = DB::table('fms_asset_versions')->where('id', $current->current_version_id)->where('entry_id', $current->id)->first();
-            abort_if($version === null, 404);
-            $record = (object) [...(array) $version, 'id' => $current->id, 'current_version_id' => $version->id, 'source_kind' => $current->source_kind];
-            $this->sources->original($workspace, $principal, $record);
-            $stream = Storage::disk($version->disk)->readStream($version->object_key);
+
+            $this->authorizeOriginal($currentWorkspace, $principal, $current);
+            $stream = Storage::disk($current->disk)->readStream($current->object_key);
             abort_unless(is_resource($stream), 404);
             try {
-                $zip->addFileFromStream($path, $stream, exactSize: (int) $version->size_bytes);
+                $zip->addFileFromStream($path, $stream, exactSize: (int) $current->size_bytes);
             } finally {
                 fclose($stream);
             }
@@ -92,19 +96,77 @@ final class ArchiveDownload
         $expiring = false;
         $hash = hash_init('sha256');
         $count = 0;
-        foreach ($this->walk($workspace, $principal, $roots) as [$row, $path]) {
+        $batch = [];
+        $rootIds = array_column($roots, 'id');
+        foreach ($this->walk($workspace, $principal, $roots) as $entry) {
             abort_if(++$count > $limit, 413);
-            abort_if($this->shares->accessible($workspace, $principal, [$row], array_column($roots, 'id')) === [], 404);
-            hash_update($hash, json_encode([$row->id, $row->parent_id, $row->revision, $row->current_version_id, $path], JSON_THROW_ON_ERROR));
-            if ($row->kind === 'file') {
-                $version = DB::table('fms_asset_versions')->where('id', $row->current_version_id)->where('entry_id', $row->id)->first();
-                abort_if($version === null, 404);
-                $expiring = $expiring || AssetRights::expiry((int) $row->id) !== null;
-                $this->sources->original($workspace, $principal, (object) [...(array) $version, 'id' => $row->id, 'current_version_id' => $version->id, 'source_kind' => $row->source_kind]);
+            $batch[] = $entry;
+            if (count($batch) === self::INSPECTION_BATCH_SIZE) {
+                $batchExpires = $this->inspectBatch($workspace, $principal, $rootIds, $batch, $hash);
+                $expiring = $expiring || $batchExpires;
+                $batch = [];
             }
+        }
+        if ($batch !== []) {
+            $batchExpires = $this->inspectBatch($workspace, $principal, $rootIds, $batch, $hash);
+            $expiring = $expiring || $batchExpires;
         }
 
         return ['fingerprint' => hash_final($hash), 'expiring' => $expiring];
+    }
+
+    /** @param list<array{object, string}> $batch */
+    private function inspectBatch(object $workspace, Principal $principal, array $roots, array $batch, HashContext $hash): bool
+    {
+        $ids = array_unique(array_map(static fn (array $entry) => $entry[0]->id, $batch));
+        $rows = $this->archiveEntries($workspace)->whereIn('e.id', $ids)->get()->all();
+        $available = array_column($this->shares->accessible($workspace, $principal, $rows, $roots), null, 'id');
+        $expiring = false;
+        foreach ($batch as [$snapshot, $path]) {
+            $row = $available[$snapshot->id] ?? null;
+            abort_if($row === null, 404);
+            $this->assertUnchanged($snapshot, $row);
+            $this->hashEntry($hash, $row, $path);
+            if ($row->kind === 'file') {
+                $expiry = $this->authorizeOriginal($workspace, $principal, $row);
+                $expiring = $expiring || $expiry !== null;
+            }
+        }
+
+        return $expiring;
+    }
+
+    private function archiveEntries(object $workspace): Builder
+    {
+        return DB::table('fms_entries as e')
+            ->leftJoin('fms_asset_versions as v', fn ($join) => $join->on('v.id', '=', 'e.current_version_id')->on('v.entry_id', '=', 'e.id'))
+            ->leftJoin('fms_asset_rights as rights', 'rights.entry_id', '=', 'e.id')
+            ->where('e.workspace_id', $workspace->id)->whereNull('e.trashed_at')->whereNull('e.purging_at')
+            ->select('e.id', 'e.parent_id', 'e.revision', 'e.current_version_id', 'e.kind', 'e.source_kind', 'e.name',
+                'v.id as archive_version_id', 'v.disk', 'v.object_key', 'v.size_bytes', 'rights.expires_at as archive_expiry');
+    }
+
+    private function authorizeOriginal(object $workspace, Principal $principal, object $row): ?int
+    {
+        abort_if($row->archive_version_id === null, 404);
+        $expiry = AssetRights::authorizeExpiry($row->archive_expiry);
+        if ($row->source_kind !== 'managed') {
+            $this->sources->original($workspace, $principal, $row);
+        }
+
+        return $expiry;
+    }
+
+    private function assertUnchanged(object $snapshot, object $current): void
+    {
+        abort_unless($snapshot->revision === $current->revision && $snapshot->parent_id === $current->parent_id
+            && $snapshot->name === $current->name && $snapshot->current_version_id === $current->current_version_id, 409,
+            'The collection changed. Prepare a new archive.');
+    }
+
+    private function hashEntry(HashContext $hash, object $row, string $path): void
+    {
+        hash_update($hash, json_encode([$row->id, $row->parent_id, $row->revision, $row->current_version_id, $path], JSON_THROW_ON_ERROR));
     }
 
     private function walk(object $workspace, Principal $principal, array $roots): Generator
@@ -127,7 +189,8 @@ final class ArchiveDownload
         $names = [];
         do {
             $batch = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('parent_id', $row->id)
-                ->whereNull('trashed_at')->where('id', '>', $last)->orderBy('id')->limit(100)->get();
+                ->whereNull('trashed_at')->where('id', '>', $last)->orderBy('id')->limit(100)
+                ->get(['id', 'public_id', 'parent_id', 'revision', 'current_version_id', 'kind', 'source_kind', 'name']);
             foreach ($this->sources->visible($workspace, $principal, $batch->all()) as $child) {
                 yield from $this->walkEntry($workspace, $principal, $child, $path.'/'.$this->uniqueName($child, $names), $depth + 1);
             }
@@ -142,8 +205,13 @@ final class ArchiveDownload
         $name = $this->safeName($row->name);
         $key = mb_strtolower($name);
         if (isset($names[$key])) {
-            $name .= '-'.$row->public_id;
+            $base = $name.'-'.$row->public_id;
+            $name = $base;
             $key = mb_strtolower($name);
+            for ($suffix = 2; isset($names[$key]); $suffix++) {
+                $name = $base.'-'.$suffix;
+                $key = mb_strtolower($name);
+            }
         }
         $names[$key] = true;
 

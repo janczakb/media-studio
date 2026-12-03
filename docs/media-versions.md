@@ -80,7 +80,8 @@ Test the change with a disposable managed image. Save an edit, reload the host f
 ## License expiry and deletion holds
 
 Workspace owners and administrators with `studio.rights.manage` can open **File
-information → Asset rights**. Set a license or usage note, access expiry, and
+information → Asset rights** at the bottom of the panel. Set a license or usage
+note, choose an expiry date and time in your Studio time zone, and decide
 whether to protect the file from deletion. These settings apply to the asset
 and its managed versions. A license note records the terms. The optional
 expiry enforces the deadline.

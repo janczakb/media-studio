@@ -1,7 +1,7 @@
 import type {BrowseQuery} from './contracts';
 
-const views = ['files', 'photos', 'starred', 'recent', 'trash', 'tagged', 'shares', 'tags', 'notifications', 'members', 'application', 'ai', 'integrations'] as const;
-export type StudioView = Exclude<BrowseQuery['view'], 'folders'> | 'shares' | 'tags' | 'notifications' | 'members' | 'application' | 'ai' | 'integrations';
+const views = ['files', 'photos', 'starred', 'recent', 'trash', 'tagged', 'shares', 'tags', 'notifications', 'members', 'application', 'ai', 'integrations', 'administration'] as const;
+export type StudioView = Exclude<BrowseQuery['view'], 'folders'> | 'shares' | 'tags' | 'notifications' | 'members' | 'application' | 'ai' | 'integrations' | 'administration';
 const keys = {integration:'fmsIntegration', aiTab:'fmsAiTab', view: 'fmsView', workspace: 'fmsWorkspace', folder: 'fmsFolder', file: 'fmsFile', media: 'fmsMedia', period: 'fmsPeriod', tag: 'fmsTag', source: 'fmsSource', applicationFolder: 'fmsApplicationFolder'} as const;
 export type StudioLocation = {
   view: StudioView;
@@ -32,6 +32,9 @@ export function readStudioLocation(url: string): StudioLocation {
 export function studioUrl(url: string, location: StudioLocation): URL {
   const next = new URL(url);
   for (const key of Object.values(keys)) next.searchParams.delete(key);
+  if(location.view!=='administration') {
+    for(const key of Array.from(next.searchParams.keys())) if(key.startsWith('fmsAdmin_')) next.searchParams.delete(key);
+  }
   if(location.view==='integrations'&&location.integration)next.searchParams.set(keys.integration,location.integration);
   if(location.view==='ai'&&location.aiTab==='api')next.searchParams.set(keys.aiTab,'api');
   if (location.view !== 'files') next.searchParams.set(keys.view, location.view);

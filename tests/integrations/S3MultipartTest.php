@@ -140,6 +140,8 @@ final class S3MultipartTest extends TestCase
             'disk' => 'direct-s3', 'sha256' => hash('sha256', $content), 'size_bytes' => strlen($content), 'mime_type' => 'text/plain',
         ]);
         $this->assertDatabaseHas('fms_upload_sessions', ['public_id' => $id, 'state' => 'completed']);
+        $this->assertDatabaseCount('fms_upload_parts', 0);
+        $this->getJson($this->endpoint($workspace, $id))->assertOk()->assertJsonPath('acceptedParts', [0, 1]);
     }
 
     public function test_server_rejects_mismatched_receipts_and_recovers_completion_when_provider_id_is_gone(): void

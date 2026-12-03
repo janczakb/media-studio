@@ -8,8 +8,8 @@ import {Button,Dropdown,Label,Modal,Spinner,Tooltip} from '@heroui/react';
 import {ArrowLeft01Icon,ArrowRight01Icon,File01Icon,InformationCircleIcon,Search01Icon,XIcon,MoreHorizontalIcon,PrinterIcon,Share08Icon} from '@hugeicons/core-free-icons';
 import {animate,type AnimationPlaybackControls} from 'motion';
 import {motion as Motion,AnimatePresence,useIsPresent,useReducedMotion,useMotionValue,useMotionValueEvent,useTransform,type MotionValue} from 'motion/react';
-import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties,type ReactNode} from 'react';
-import type {BrowseQuery,DrawingMark,Entry,MediaReference,StudioOptions} from '../../contracts';
+import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type ReactNode} from 'react';
+import type {BrowseQuery,DrawingMark,Entry,EntryDetails,MediaReference,StudioOptions} from '../../contracts';
 import {Icon,errorText,type Messages} from '../../ui';
 import {entryActionItems,type EntryActionHandlers} from './EntryActions';
 import {EntryInspector} from './EntryInspector';
@@ -25,7 +25,7 @@ import {PDFPreview,supportsPDFPreview} from './PDFPreview';
 import {OfficePreview,supportsOfficePreview,supportsOfficeSearch,supportsOfficePages} from './OfficePreview';
 import {PreviewTools} from './PreviewTools';
 
-export interface PreviewAnchor {entry:Entry;rect:DOMRect|null;source:HTMLImageElement|null}
+export interface PreviewAnchor {entry:Entry;details?:EntryDetails;rect:DOMRect|null;source:HTMLImageElement|null}
 
 type PreviewProps = {
   anchor:PreviewAnchor|null;
@@ -152,11 +152,38 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
   const isDrawing = drawingSession?.key === mediaKey;
   const drawingHidden = hiddenDrawingKey === mediaKey;
   const currentDrawing = drawing?.key === mediaKey ? drawing : undefined;
+  const entryDetails = useMemo(() => {
+    const initial = anchor.details;
+    let request: AbortController | undefined;
+    let result: Promise<EntryDetails> | undefined;
+    return {
+      load: () => {
+        if (initial?.id === entry.id && initial.revision === entry.revision && initial.versionId === entry.versionId) {
+          return Promise.resolve(initial);
+        }
+        if (!result) {
+          const controller = new AbortController();
+          request = controller;
+          result = transport.details(workspace, entry.id, controller.signal).catch(error => {
+            if (request === controller) result = undefined;
+            throw error;
+          });
+        }
+        return result;
+      },
+      abort: () => {
+        request?.abort();
+        request = undefined;
+        result = undefined;
+      },
+    };
+  },[anchor.details,entry.id,entry.revision,entry.versionId,transport,workspace]);
+  useEffect(() => () => entryDetails.abort(), [entryDetails]);
 
   useEffect(() => {
     if (entry.mediaType !== 'image' || entry.trashedAt || !entry.versionId || options.previewActions === false) return;
     const controller = new AbortController();
-    void transport.details(workspace, entry.id, controller.signal).then(details => {
+    void entryDetails.load().then(details => {
       if (controller.signal.aborted || details.versionId !== entry.versionId) return;
       const saved = details.metadata.drawing;
       setDrawing({key: mediaKey, revision: details.revision, marks: saved?.versionId === entry.versionId ? saved.marks : []});
@@ -164,7 +191,7 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
       if (!controller.signal.aborted) setDrawing(undefined);
     });
     return () => controller.abort();
-  }, [mediaKey, entry.id, entry.mediaType, entry.trashedAt, entry.versionId, entry.revision, options.previewActions, transport, workspace]);
+  }, [mediaKey, entry.mediaType, entry.trashedAt, entry.versionId, entryDetails, options.previewActions]);
 
   useEffect(() => () => drawingRequest.current?.abort(), [mediaKey, workspace]);
 
@@ -519,7 +546,7 @@ function PreviewSession({anchor,workspace,query,options,portal,t,onClose,onNavig
               {loading&&<div role="status" className="fms-preview-navigation-busy"><Spinner size="sm" aria-label={t.loading}/></div>}
               {error&&<p className="fms-preview-error" role="alert">{error}</p>}
             </div>
-            {information&&<EntryInspector canManageRights={canManageRights} hidden={assistant.open} activeTab={inspectorTab} onTabChange={setInspectorTab} portal={portal} tagPortal={previewOverlays??portal} comments={options.comments!==false} key={entry.id} entry={captionEntry} duration={videoDimensions?.key === mediaKey ? videoDimensions.duration : undefined} workspace={workspace} transport={transport} canWrite={editable} onChanged={changed} t={t}/>}
+            {information&&<EntryInspector loadDetails={entryDetails.load} canManageRights={canManageRights} hidden={assistant.open} activeTab={inspectorTab} onTabChange={setInspectorTab} portal={portal} tagPortal={previewOverlays??portal} comments={options.comments!==false} key={entry.id} entry={captionEntry} duration={videoDimensions?.key === mediaKey ? videoDimensions.duration : undefined} workspace={workspace} transport={transport} canWrite={editable} onChanged={changed} t={t}/>}
           </div>
 
           </div>

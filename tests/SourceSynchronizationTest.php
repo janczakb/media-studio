@@ -45,6 +45,28 @@ final class SourceSynchronizationTest extends TestCase
         $this->assertSame('changed and longer content', Storage::disk('external')->get('legacy/file.txt'));
     }
 
+    public function test_healthy_disk_source_page_performs_no_per_file_database_work(): void
+    {
+        $workspace = $this->source();
+        $paths = [];
+        for ($i = 0; $i < 59; $i++) {
+            $paths[] = $path = "legacy/document-$i.txt";
+            Storage::disk('external')->put($path, 'unchanged');
+        }
+        app(DiskIndexer::class)->importPage(new Principal('user', 'member-uuid-001'), $workspace, 'archive', $paths, true);
+
+        DB::enableQueryLog();
+        try {
+            $this->assertSame(0, Artisan::call('media-studio:sources:sync', ['target' => 'archive', '--limit' => 60, '--pages' => 1]));
+            $queries = array_column(DB::getQueryLog(), 'query');
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        $this->assertCount(1, array_filter($queries, static fn (string $sql): bool => str_contains($sql, 'fms_disk_sources')));
+        $this->assertStringContainsString('60', Artisan::output());
+    }
+
     public function test_missing_files_require_confirmation_and_are_restored_without_losing_identity(): void
     {
         $this->source();

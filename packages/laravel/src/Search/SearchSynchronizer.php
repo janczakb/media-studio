@@ -24,8 +24,12 @@ final class SearchSynchronizer
             return ['state' => 'busy', 'checked' => 0];
         }
         try {
-            DB::table('fms_search_syncs')->insertOrIgnore(['id' => $id]);
-            $state = DB::table('fms_search_syncs')->where('id', $id)->first();
+            $query = DB::table('fms_search_syncs')->where('id', $id);
+            $state = $query->first();
+            if ($state === null) {
+                DB::table('fms_search_syncs')->insertOrIgnore(['id' => $id]);
+                $state = $query->first();
+            }
             if ($state->task_id !== null) {
                 return $this->acknowledge($engine, $state);
             }
@@ -78,14 +82,18 @@ final class SearchSynchronizer
 
     private function sweep(Meilisearch $engine, object $state, int $limit): array
     {
-        $rows = DB::table('fms_search_receipts')->where('sync_id', $state->id)->where('id', '>', $state->after_id)->orderBy('id')->limit($limit)->get();
+        $rows = DB::table('fms_search_receipts as r')
+            ->leftJoin('fms_entries as e', 'e.id', '=', 'r.entry_id')
+            ->leftJoin('fms_workspaces as w', 'w.id', '=', 'e.workspace_id')
+            ->where('r.sync_id', $state->id)->where('r.id', '>', $state->after_id)
+            ->orderBy('r.id')->limit($limit)
+            ->get(['r.id', 'r.public_id', 'e.public_id as current_public_id', 'w.id as current_workspace_id']);
         if ($rows->isEmpty()) {
             DB::table('fms_search_syncs')->where('id', $state->id)->update(['phase' => 'scan', 'after_id' => 0]);
 
             return ['state' => 'complete', 'checked' => 0];
         }
-        $existing = DB::table('fms_entries as e')->join('fms_workspaces as w', 'w.id', '=', 'e.workspace_id')->whereIn('e.id', $rows->pluck('entry_id'))->pluck('e.public_id', 'e.id');
-        $missing = $rows->filter(fn ($row): bool => $existing->get($row->entry_id) !== $row->public_id);
+        $missing = $rows->filter(static fn (object $row): bool => $row->current_workspace_id === null || $row->current_public_id !== $row->public_id);
         $last = (int) $rows->last()->id;
         if ($missing->isEmpty()) {
             DB::table('fms_search_syncs')->where('id', $state->id)->update(['after_id' => $last]);
@@ -110,21 +118,28 @@ final class SearchSynchronizer
             return ['state' => 'waiting', 'checked' => 0];
         }
         if (($task['status'] ?? null) !== 'succeeded') {
-            DB::table('fms_search_syncs')->where('id', $state->id)->update(['task_id' => null, 'pending' => null]);
+            DB::table('fms_search_syncs')->where('id', $state->id)->where('task_id', $state->task_id)
+                ->update(['task_id' => null, 'pending' => null]);
 
             return ['state' => 'failed', 'checked' => 0];
         }
         $payload = json_decode($state->pending, true, 8, JSON_THROW_ON_ERROR);
-        DB::transaction(function () use ($state, $payload): void {
+        $acknowledged = DB::transaction(function () use ($state, $payload): bool {
+            $claimed = DB::table('fms_search_syncs')->where('id', $state->id)->where('task_id', $state->task_id)
+                ->update(['after_id' => $payload['after'], 'task_id' => null, 'pending' => null]);
+            if ($claimed !== 1) {
+                return false;
+            }
             if (! empty($payload['receipts'])) {
                 DB::table('fms_search_receipts')->upsert($payload['receipts'], ['sync_id', 'entry_id'], ['public_id', 'fingerprint']);
             }
             if (! empty($payload['delete'])) {
                 DB::table('fms_search_receipts')->where('sync_id', $state->id)->whereIn('id', $payload['delete'])->delete();
             }
-            DB::table('fms_search_syncs')->where('id', $state->id)->update(['after_id' => $payload['after'], 'task_id' => null, 'pending' => null]);
-        });
 
-        return ['state' => 'acknowledged', 'checked' => 0];
+            return true;
+        }, 3);
+
+        return ['state' => $acknowledged ? 'acknowledged' : 'busy', 'checked' => 0];
     }
 }

@@ -24,6 +24,7 @@ final class GenerateThumbnail implements ShouldQueue
         public string $principalId,
         public ?string $tenantType = null,
         public ?string $tenantId = null,
+        public ?string $family = null,
     ) {}
 
     public function backoff(): array
@@ -34,6 +35,12 @@ final class GenerateThumbnail implements ShouldQueue
     public function handle(ThumbnailProcessor $processor): void
     {
         $tenant = isset($this->tenantType, $this->tenantId) ? new TenantIdentity($this->tenantType, $this->tenantId) : null;
-        $processor->execute($this->workspaceId, $this->versionId, new Principal($this->principalType, $this->principalId), $tenant);
+        $route = match ($this->family ?? null) {
+            'document' => new RenditionExecution('document', 'queue'),
+            'image', 'video' => RenditionExecution::native($this->family),
+            default => null,
+        };
+        $processor->execute($this->workspaceId, $this->versionId, new Principal($this->principalType, $this->principalId),
+            $tenant, throwPermanentFailures: false, execution: $route, fromQueue: true);
     }
 }

@@ -6,13 +6,15 @@ export declare const NavRail: import("react").NamedExoticComponent<{
     section: NavigationSection;
     onNavigate: (section: NavigationSection) => void;
     view: string;
-    onView: (view: "shares" | "notifications" | "members" | "ai" | "integrations") => void;
+    onView: (view: "shares" | "notifications" | "members" | "ai" | "integrations" | "administration") => void;
     onSettings: () => void;
     canShare: boolean;
     canMembers?: boolean;
     canAi?: boolean;
     canIntegrations?: boolean;
     canSettings?: boolean;
+    canAdministration?: boolean;
+    administrationLabel: string;
     canNotify: boolean;
     logoUrl: string;
     logoLabel: string;

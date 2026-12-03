@@ -56,13 +56,13 @@ async function finishStartup(page) {
   await expect(content).toHaveCSS('visibility','visible');
   await expect(content).not.toHaveAttribute('inert');
   await expect(page.locator('.fms-startup')).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Create',exact:true})).toBeVisible();
+  await expect(page.locator('.fms-title-row').getByRole('button',{name:'Create',exact:true})).toBeVisible();
   const samples = await page.locator('.fms-header').evaluate(async header=>{
     const root=header.closest('.fms-shell');
     const result=[];
     for(let frame=0;frame<12;frame++){
       await new Promise(requestAnimationFrame);
-      result.push(['.fms-header','.fms-title-row','.fms-soft-action','.fms-header-search'].map(selector=>{
+      result.push(['.fms-header','.fms-title-row','.fms-soft-action','.fms-account-trigger'].map(selector=>{
         const {x,y,width,height}=root.querySelector(selector).getBoundingClientRect();
         return {x,y,width,height};
       }));

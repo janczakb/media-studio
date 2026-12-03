@@ -3,6 +3,9 @@ declare const _default: {
     clientPortalName: string;
     clientPortalIntro: string;
     clientPortalAccent: string;
+    clientPortalDescription: string;
+    clientPortalPickAccent: string;
+    clientPortalResetAccent: string;
     workspaceMembersTitle: string;
     existingUsersTab: string;
     membersTitle: string;

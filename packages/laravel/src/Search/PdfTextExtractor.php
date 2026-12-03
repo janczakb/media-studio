@@ -11,7 +11,7 @@ use UseFlex\MediaCore\Text\PdfTextProfile;
 /** Resolve host configuration and authority; parsing is owned by media-core. */
 final class PdfTextExtractor
 {
-    public function extract(string $input, int $characters, ?callable $beforeOcr = null): array
+    public function extract(string $input, int $characters, ?callable $beforeOcr = null, ?object $workspace = null): array
     {
         $ocr = config('media-studio.search.content.ocr.enabled') === true && config('media-studio.search.content.ocr.scanned_pdf') === true;
         $ocrPages = (int) config('media-studio.search.content.ocr.max_pdf_pages', 5);
@@ -27,12 +27,12 @@ final class PdfTextExtractor
             $ocr ? $ocrPages : 0,
         );
 
-        return (new PdfEngine(app(ProcessExecutor::class), $profile))->extract($input, $characters, $ocr ? static function (string $path, int $page) use ($beforeOcr): string {
+        return (new PdfEngine(app(ProcessExecutor::class), $profile))->extract($input, $characters, $ocr ? static function (string $path, int $page) use ($beforeOcr, $workspace): string {
             if ($beforeOcr !== null) {
                 $beforeOcr();
             }
 
-            return app(PdfPageOcr::class)->extract($path, $page);
+            return app(PdfPageOcr::class)->extract($path, $page, $workspace);
         } : null);
     }
 }

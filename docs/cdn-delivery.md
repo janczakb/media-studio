@@ -92,6 +92,10 @@ For application-specific choices, implement `DeliveryProfileResolver::resolve(De
 
 S3 and the supplied Worker set content disposition explicitly. Other providers keep downloads on Studio unless their profile explicitly sets `download_headers => true`. Set that only after configuring and testing attachment response headers at the origin/CDN. Unsupported active inline formats, including HTML and SVG, retain Studio's attachment handling.
 
+Media metadata requests using `HEAD` on Studio URLs retain the normal authorization
+checks. Studio checks the object through the configured storage driver and
+returns headers without opening its body or issuing a signed GET redirect.
+
 Long-running video players may request additional ranges after a signed URL expires. Choose an appropriate video TTL (maximum 3600 seconds), or keep video on `server` when it must remain valid for the authenticated session. Existing SDK/editor URLs continue to point to the Studio broker rather than persisting temporary addresses. Applications must not store the final redirect URL as the durable asset identity.
 
 Configure CDN CORS for your exact application origin, including Range and exposed Content-Range/Content-Length/Content-Disposition headers. Credentialed browser requests require explicit origin support. Update your application's `img-src`, `media-src` and `connect-src` CSP directives. Studio's standalone guest page permits configured delivery origins for its thumbnails.

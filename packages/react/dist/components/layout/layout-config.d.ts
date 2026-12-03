@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { Workspace } from '../../contracts';
 import type { StudioView } from '../../studio-location';
-export type StudioNavigationItem = 'library' | 'workspaces' | 'members' | 'shares' | 'notifications' | 'ai' | 'integrations';
+export type StudioNavigationItem = 'library' | 'workspaces' | 'members' | 'shares' | 'notifications' | 'ai' | 'integrations' | 'administration';
 export interface StudioPanelContext {
     view: StudioView;
     workspace: Workspace | null;

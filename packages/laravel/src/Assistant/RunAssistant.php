@@ -8,11 +8,12 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
+use UseFlex\MediaStudio\Administration\AiMetrics;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
-use UseFlex\MediaStudio\Library\Entries;
 use UseFlex\MediaStudio\Storage\Encryption\DatabasePayloads;
 
 final class RunAssistant implements ShouldQueue
@@ -33,6 +34,10 @@ final class RunAssistant implements ShouldQueue
         if (! DB::table('fms_ai_runs')->where('id', $this->run)->where('state', 'queued')->update(['state' => 'running', 'updated_at' => now()])) {
             return;
         }
+        $metrics = app(AiMetrics::class);
+        $measurement = null;
+        $providerCompleted = false;
+        $usage = [];
         try {
             abort_unless(app(AssistantConfiguration::class)->available(), 403);
             $scope = $this->authorize();
@@ -40,11 +45,8 @@ final class RunAssistant implements ShouldQueue
             $run = app(DatabasePayloads::class)->reveal('fms_ai_runs', $run->id, $run);
             abort_unless(DB::table('fms_ai_conversations')->where('id', $run->conversation_id)->where('workspace_id', $scope->id)->where('principal_key', $this->principal->key())->whereNull('deleted_at')->exists(), 404);
             $context = ['workspace' => $scope->name, 'entries' => []];
-            foreach (json_decode($run->context, true, flags: JSON_THROW_ON_ERROR) as $id) {
-                $entry = app(Entries::class)->resolve($scope->id, $id);
-                abort_if($entry->trashed_at !== null, 404);
-                abort_if(app(SourcePolicy::class)->visible($scope, $this->principal, [$entry]) === [], 404);
-                app(SourcePolicy::class)->readable($scope, $this->principal, $entry);
+            $entryIds = json_decode($run->context, true, flags: JSON_THROW_ON_ERROR);
+            foreach (app(SourcePolicy::class)->visibleEntriesById($scope, $this->principal, $entryIds) as $entry) {
                 $context['entries'][] = ['id' => $entry->public_id, 'name' => $entry->name, 'kind' => $entry->kind, 'revision' => (int) $entry->revision, 'mimeType' => $entry->mime_type, 'size' => $entry->size_bytes];
             }
             $history = DB::table('fms_ai_messages')->where('conversation_id', $run->conversation_id)->orderByDesc('id')->limit(59)->get(['id', 'role', 'content'])->map(fn ($m) => app(DatabasePayloads::class)->reveal('fms_ai_messages', $m->id, $m))->reverse()->values();
@@ -64,8 +66,8 @@ final class RunAssistant implements ShouldQueue
             $context['_execution'] = ['run' => $this->run, 'principal' => $this->principal, 'workspace' => $this->workspace, 'tenant' => $this->tenant];
             $text = '';
             $buffer = '';
-            $usage = [];
-            $lastFlush = microtime(true);
+            $measurement = $metrics->begin($scope, 'assistant', $run->provider, $run->model);
+            $lastFlush = hrtime(true);
             foreach ($gateway->stream(['provider' => $run->provider, 'model' => $run->model], $messages, $prompt, $context) as $event) {
                 if (($event['type'] ?? '') === 'usage') {
                     $usage = $event['usage'];
@@ -77,19 +79,16 @@ final class RunAssistant implements ShouldQueue
                         throw new \RuntimeException('Assistant output exceeded its byte limit.');
                     }
                 }
-                if (microtime(true) - $lastFlush >= .2 || strlen($buffer) >= 2048) {
+                if (hrtime(true) - $lastFlush >= 200_000_000 || strlen($buffer) >= 2048) {
                     $this->authorize();
-                    if (DB::table('fms_ai_runs')->where('id', $this->run)->value('state') !== 'running') {
+                    if (! $this->flush($text, $buffer)) {
                         return;
                     }
-                    if ($buffer !== '') {
-                        self::event($this->run, 'delta', ['text' => $buffer]);
-                    }
                     $buffer = '';
-                    $lastFlush = microtime(true);
-                    DB::table('fms_ai_runs')->where('id', $this->run)->where('state', 'running')->update(app(DatabasePayloads::class)->protect('fms_ai_runs', $this->run, ['updated_at' => now(), 'partial_text' => $text]));
+                    $lastFlush = hrtime(true);
                 }
             }
+            $providerCompleted = true;
             $this->authorize();
             DB::transaction(function () use ($run, $text, $buffer, $usage): void {
                 $row = DB::table('fms_ai_conversations')->where('id', $run->conversation_id)->lockForUpdate()->first();
@@ -107,8 +106,31 @@ final class RunAssistant implements ShouldQueue
             });
         } catch (\Throwable $e) {
             report($e);
-            self::finish($this->run, 'failed', 'The response could not be completed. Please try again.');
+            $message = $e instanceof HttpExceptionInterface && $e->getStatusCode() === 429
+                ? $e->getMessage() : 'The response could not be completed. Please try again.';
+            self::finish($this->run, 'failed', $message);
+        } finally {
+            $metrics->finish($measurement, $providerCompleted, $usage);
         }
+    }
+
+    private function flush(string $text, string $buffer): bool
+    {
+        return DB::transaction(function () use ($text, $buffer): bool {
+            $updated = DB::table('fms_ai_runs')->where('id', $this->run)->where('state', 'running')
+                ->update(app(DatabasePayloads::class)->protect('fms_ai_runs', $this->run, ['updated_at' => now(), 'partial_text' => $text]));
+            if ($updated !== 1) {
+                // SQL clocks may have second precision. A no-op write alone cannot identify cancellation.
+                if (! DB::table('fms_ai_runs')->where('id', $this->run)->where('state', 'running')->lockForUpdate()->exists()) {
+                    return false;
+                }
+            }
+            if ($buffer !== '') {
+                self::event($this->run, 'delta', ['text' => $buffer]);
+            }
+
+            return true;
+        }, 3);
     }
 
     private function authorize(): object
@@ -130,32 +152,45 @@ final class RunAssistant implements ShouldQueue
         });
     }
 
-    public static function finish(string $run, string $state, ?string $error = null): void
+    public static function finish(string $run, string $state, ?string $error = null, ?\DateTimeInterface $staleBefore = null): bool
     {
-        DB::transaction(static function () use ($run, $state, $error): void {
-            $row = DB::table('fms_ai_runs')->where('id', $run)->first();
-            if (! $row) {
-                return;
+        return DB::transaction(static function () use ($run, $state, $error, $staleBefore): bool {
+            $active = DB::table('fms_ai_runs')->where('id', $run)->whereIn('state', ['queued', 'running']);
+            $conversation = (clone $active)->value('conversation_id');
+            if ($conversation === null) {
+                return false;
             }
-            $row = app(DatabasePayloads::class)->reveal('fms_ai_runs', $row->id, $row);
-            // All transitions serialize on the conversation lock, in the same order as send.
-            DB::table('fms_ai_conversations')->where('id', $row->conversation_id)->lockForUpdate()->first();
-            if (! DB::table('fms_ai_runs')->where('id', $run)->whereIn('state', ['queued', 'running'])->update(app(DatabasePayloads::class)->protect('fms_ai_runs', $run, ['state' => $state, 'error' => $error, 'updated_at' => now()]))) {
-                return;
+            // Match send and cancel's lock order. Read the transcript tail after the lock.
+            DB::table('fms_ai_conversations')->where('id', $conversation)->lockForUpdate()->first(['id']);
+            $row = $active->when($staleBefore, fn ($query) => $query->where('updated_at', '<', $staleBefore))
+                ->lockForUpdate()->first(['slot_key', 'partial_text']);
+            if ($row === null) {
+                return false;
             }
+
+            $cipher = app(DatabasePayloads::class);
+            $partial = $state === 'completed' ? null : $cipher->open('fms_ai_runs', $run, 'partial_text', $row->partial_text);
+            DB::table('fms_ai_runs')->where('id', $run)->update($cipher->protect('fms_ai_runs', $run, [
+                'state' => $state, 'error' => $error, 'partial_text' => null, 'updated_at' => now(),
+            ]));
             if ($row->slot_key) {
                 DB::table('fms_ai_slots')->where('key', $row->slot_key)->where('active', '>', 0)->decrement('active');
             }
-            if ($state !== 'completed' && $row->partial_text && ! DB::table('fms_ai_messages')->where('run_id', $run)->where('role', 'assistant')->exists()) {
+            if ($partial !== null && $partial !== '' && ! DB::table('fms_ai_messages')->where('run_id', $run)->where('role', 'assistant')->exists()) {
                 $messageId = (string) Str::ulid();
-                DB::table('fms_ai_messages')->insert(app(DatabasePayloads::class)->protect('fms_ai_messages', $messageId, ['id' => $messageId, 'conversation_id' => $row->conversation_id, 'run_id' => $run, 'role' => 'assistant', 'content' => $row->partial_text, 'created_at' => now(), 'updated_at' => now()]));
-                DB::table('fms_ai_conversations')->where('id', $row->conversation_id)->increment('message_count');
-                DB::table('fms_ai_conversations')->where('id', $row->conversation_id)->increment('context_bytes', strlen($row->partial_text));
+                DB::table('fms_ai_messages')->insert($cipher->protect('fms_ai_messages', $messageId, [
+                    'id' => $messageId, 'conversation_id' => $conversation, 'run_id' => $run,
+                    'role' => 'assistant', 'content' => $partial, 'created_at' => now(), 'updated_at' => now(),
+                ]));
+                DB::table('fms_ai_conversations')->where('id', $conversation)->incrementEach([
+                    'message_count' => 1, 'context_bytes' => strlen($partial),
+                ]);
             }
-            DB::table('fms_ai_runs')->where('id', $run)->update(['partial_text' => null]);
-            DB::table('fms_ai_conversations')->where('id', $row->conversation_id)->where('active_run', $run)->update(['active_run' => null, 'updated_at' => now()]);
+            DB::table('fms_ai_conversations')->where('id', $conversation)->where('active_run', $run)->update(['active_run' => null, 'updated_at' => now()]);
             self::event($run, 'done', ['state' => $state, 'error' => $error]);
-        });
+
+            return true;
+        }, 3);
     }
 
     public function failed(?\Throwable $exception): void

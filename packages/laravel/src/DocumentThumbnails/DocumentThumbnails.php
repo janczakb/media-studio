@@ -21,7 +21,7 @@ final class DocumentThumbnails
             return null;
         }
         $defaults = config('media-studio.processing.document_thumbnails', []);
-        if ($modelClass === null && isset($entry->current_version_id)) {
+        if ($modelClass === null && ! empty($defaults['model_profiles']) && isset($entry->current_version_id)) {
             $modelClass = DB::table('fms_asset_versions')->where('id', $entry->current_version_id)->value('rendition_model');
         }
         $overrides = $modelClass === null ? [] : ($defaults['model_profiles'][$modelClass] ?? []);

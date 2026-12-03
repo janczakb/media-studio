@@ -28,7 +28,7 @@ function createUploadTransport(options) {
   const base = options.baseUrl.replace(/\/$/, "");
   if (!/^https?:\/\//.test(base) && !base.startsWith("/"))
     throw new Error("An HTTP(S) or root-relative API URL is required.");
-  const path = (w, suffix) => `${base}/workspaces/${encodeURIComponent(w)}/${suffix}`;
+  const path = (w, suffix) => options.scope === "share" ? `${base}/${suffix}` : `${base}/workspaces/${encodeURIComponent(w)}/${suffix}`;
   const partPath = (w, id, index) => path(w, `upload-sessions/${encodeURIComponent(id)}/parts/${index}`);
   async function request(url, signal, method = "GET", data) {
     const headers = new Headers({ Accept: "application/json" });
@@ -115,7 +115,7 @@ function createUploadTransport(options) {
       size: file.size,
       mime: file.type || "application/octet-stream",
       key,
-      direct: !!globalThis.crypto?.subtle
+      direct: options.scope !== "share" && !!globalThis.crypto?.subtle
     }),
     session: (w, id, s) => request(path(w, `upload-sessions/${encodeURIComponent(id)}`), s),
     part: async (w, id, index, blob, s, progress, transport) => {

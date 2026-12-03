@@ -26,13 +26,22 @@ final class AnalyzeImageJob implements ShouldQueue
             return;
         }
         try {
-            $current = DB::table('fms_entries')->where('public_id', $this->entry)->where('current_version_id', $this->version)->whereNull('trashed_at')->exists();
-            $kind = DB::table('fms_entries')->where('public_id', $this->entry)->value('media_type');
-            $state = $current ? ($kind === 'video' ? app(AnalyzeVideo::class) : $analyzer)->run(new Principal($this->actorType, $this->actorId), $this->workspace, $this->entry, $this->tenantType === null ? null : new TenantIdentity($this->tenantType, $this->tenantId)) : 'obsolete';
-            DB::table('fms_analysis_jobs')->where('version_id', $this->version)->update(['state' => $state, 'updated_at' => now()]);
+            $kind = DB::table('fms_entries')->where('public_id', $this->entry)
+                ->where('current_version_id', $this->version)->whereNull('trashed_at')->value('media_type');
+            $state = match ($kind) {
+                'image' => $analyzer->run(new Principal($this->actorType, $this->actorId), $this->workspace, $this->entry, $this->tenant()),
+                'video' => app(AnalyzeVideo::class)->run(new Principal($this->actorType, $this->actorId), $this->workspace, $this->entry, $this->tenant()),
+                default => 'obsolete',
+            };
+            DB::table('fms_analysis_jobs')->where('version_id', $this->version)->where('state', 'running')->update(['state' => $state, 'updated_at' => now()]);
         } catch (\Throwable) {
-            DB::table('fms_analysis_jobs')->where('version_id', $this->version)->update(['state' => 'failed', 'updated_at' => now()]);
+            DB::table('fms_analysis_jobs')->where('version_id', $this->version)->where('state', 'running')->update(['state' => 'failed', 'updated_at' => now()]);
         }
+    }
+
+    private function tenant(): ?TenantIdentity
+    {
+        return $this->tenantType === null ? null : new TenantIdentity($this->tenantType, $this->tenantId);
     }
 
     public function failed(?\Throwable $error): void

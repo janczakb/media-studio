@@ -20,7 +20,9 @@ return [
 ];
 ```
 
-Set `store` to `null` to use the application's default store, or `catalog_ttl` to `0` to bypass catalog caching. Workspace authorization is checked on every request.
+Set `store` to `null` to use the application's default store, or `catalog_ttl` to `0` to bypass catalog caching. Workspace authorization is checked on every request. When REST or browser extension middleware has already resolved the workspace on a read, Studio can reuse that resolution for the same principal and workspace within the request. The controller still checks its operation-specific permissions. Writes and background workers resolve their workspace independently.
+
+REST usage summaries can be cached for up to 60 seconds with `api.usage_cache_seconds` (default 10, set to 0 for fresh reads). These summaries are scoped to the installation, workspace, tenant and principal. Token checks and quota enforcement use current data. Administrative permissions are evaluated on each request. When the configured store supports atomic locks, Administration serves a cached overview after 30 seconds and refreshes it after the response. The overview expires after 90 seconds. Health, storage and AI reports use a 30-second fresh window and a 60-second expiration. Activity trends use 60 seconds and 5 minutes. With Redis, web workers share the refresh lock. The maximum cache ages also apply to stores that lack atomic locks.
 
 
 ## Global store and subsystem overrides

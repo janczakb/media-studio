@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0 — 2026-12-03
+
+### Added
+
+- Installation-wide Administration with workspace and tenant capacity, storage checks, processing and regeneration jobs, security and access, audit activity, and AI usage.
+- A Studio-style client portal with navigable folders, file preview and comments, and configurable guest uploads for files and folders.
+- Per-link upload policies for accepted extensions and maximum file size, backed by server-side validation.
+- Queue, scheduled command, or inline rendition execution where supported by the selected media profile. Scheduled processing can run without a dedicated queue worker.
+
+### Improved
+
+- Generate bounded image, video and document previews with verified source staging, clearer retry behavior, and preservation of the current preview during failed regeneration.
+- Batch reads and writes for disk imports, source synchronization, navigation changes, search receipts, and workspace transfers.
+- Add database indexes for archive expiry and traversal, upload reservations, administration reports, and rendition recovery.
+- Preserve resumable upload state, verify incoming chunks before acceptance, and discard part records when the upload completes.
+
+### Fixed
+
+- Protect tracked media references during workspace deletion. Retrying the same removal request returns the original operation.
+- Keep archive cleanup receipts while a worker may still be writing, and prevent delayed search tasks or assistant timeouts from overwriting newer state.
+- Restore the Move action in File information using the same permission checks as the library.
+- Keep share analytics layouts steady and align controls in Shared links, including visit counts and action buttons.
+
+### Upgrade
+
+Apply the new migrations, refresh published Studio assets, and run `php artisan media-studio:schema:check` before restarting workers. Review [Administration](https://studio.bjanczak.com/administration) and [processing configuration](https://studio.bjanczak.com/configuration-processing) when enabling the new capabilities. See the [upgrade guide](https://studio.bjanczak.com/operations#check-the-database-during-an-upgrade).
+
 ## 0.2.1 — 2026-11-30
 
 ### Added

@@ -1,4 +1,4 @@
-import {useStudioTimeZone,useStudioLocale,useDateText} from '../layout/TimePreferences';
+import {useStudioTimeZone,useStudioLocale,useStudioHourCycle,useDateText} from '../layout/TimePreferences';
 import {Button, ButtonGroup, Dropdown, InputGroup, Modal, Spinner, TextField, Tooltip} from '@heroui/react';
 import {Tick01Icon, RefreshIcon, MoreHorizontalIcon, ArrowUp02Icon, FilterHorizontalIcon} from '@hugeicons/core-free-icons';
 import {useEffect, useId, useRef, useState} from 'react';
@@ -9,14 +9,18 @@ import type {CommentRun, CommentPage, CommentTransport, FileComment} from '../..
 import {randomId} from '../../random-id';
 import {errorText, Icon, type Messages} from '../../ui';
 
+type FileCommentTransport=Pick<CommentTransport,'list'|'create'>&Partial<Pick<CommentTransport,'mentions'|'update'>>;
+
 type Person={id:string;principalType:string;memberId:string;name:string|null;avatarUrl:string|null};
 
 
-export function FileComments({workspace,entry,transport,t,portal,controls}:{workspace:string;entry:string;transport:CommentTransport;t:Messages;portal:HTMLDivElement;controls:HTMLDivElement|null}) {
+export function FileComments({workspace,entry,transport,t,portal,controls}:{workspace:string;entry:string;transport:FileCommentTransport;t:Messages;portal:HTMLDivElement;controls:HTMLDivElement|null}) {
   const mentionListId=useId();
   const textInput=useRef<CommentEditorHandle|null>(null);
   const zone=useStudioTimeZone(),locale=useStudioLocale(),dateText=useDateText();
-  const commentTime=new Intl.DateTimeFormat(locale,{hour:'numeric',minute:'2-digit',timeZone:zone});
+  const clock=useStudioHourCycle();
+  const commentTime=new Intl.DateTimeFormat(locale,{hour:'numeric',minute:'2-digit',timeZone:zone,
+    ...(clock?{hourCycle:clock===12?'h12':'h23'}:{})});
   const [activePerson,setActivePerson]=useState(0);
   const [dismissedQuery,setDismissedQuery]=useState<string|null>(null);
   const [overlayRoot,setOverlayRoot]=useState<HTMLDivElement|null>(null);
@@ -29,8 +33,9 @@ export function FileComments({workspace,entry,transport,t,portal,controls}:{work
   const operation=useRef<AbortController|null>(null),draftKey=useRef(randomId());
   useEffect(()=>()=>operation.current?.abort(),[]);
   useEffect(()=>{
-    if(match===undefined){setCandidates([]);return;}
-    const c=new AbortController();const timer=setTimeout(()=>{void transport.mentions(workspace,entry,match,c.signal).then(v=>{if(!c.signal.aborted){setCandidates(v.items);setActivePerson(0);}}).catch(()=>{if(!c.signal.aborted)setCandidates([]);});},180);return()=>{clearTimeout(timer);c.abort();};
+    if(match===undefined||!transport.mentions){setCandidates([]);return;}
+    const loadMentions=transport.mentions.bind(transport);
+    const c=new AbortController();const timer=setTimeout(()=>{void loadMentions(workspace,entry,match,c.signal).then(v=>{if(!c.signal.aborted){setCandidates(v.items);setActivePerson(0);}}).catch(()=>{if(!c.signal.aborted)setCandidates([]);});},180);return()=>{clearTimeout(timer);c.abort();};
   },[match,workspace,entry,transport]);
   const mentionOpen=!!candidates.length&&mentions.length<10&&match!==undefined&&dismissedQuery!==body;
   function choosePerson(person:Person){
@@ -43,6 +48,7 @@ export function FileComments({workspace,entry,transport,t,portal,controls}:{work
     try{await action(c.signal);if(!c.signal.aborted){if(reset){setBody('');setRuns([]);textInput.current?.replace([]);setMentions([]);setEditing(null);draftKey.current=randomId();}setRemoving(null);refresh(v=>v+1);}}
     catch(e){if(!c.signal.aborted)setError(errorText(e));}finally{if(operation.current===c)operation.current=null;if(!c.signal.aborted)setBusy(false);}
   }
+  const update=transport.update?.bind(transport);
   if(disabled)return null;
   return <section className="fms-comments" aria-label={t.comments}>
     {controls&&createPortal(<Tooltip delay={300}>
@@ -64,9 +70,9 @@ export function FileComments({workspace,entry,transport,t,portal,controls}:{work
         <div className="fms-comment-avatar">{c.author.avatarUrl?<img src={c.author.avatarUrl} alt="" loading="lazy"/>:(c.author.name??'?').slice(0,1).toLocaleUpperCase()}</div>
         <strong title={c.author.name??t.commentMember}>{c.author.name??t.commentMember}</strong>
         <time dateTime={c.createdAt} title={dateText(c.createdAt)}>{commentTime.format(new Date(c.createdAt))}</time>
-        {(c.canResolve||c.canEdit)&&<ButtonGroup size="sm" variant="ghost" className="fms-comment-actions" aria-label={t.commentActions}>
+        {update&&(c.canResolve||c.canEdit)&&<ButtonGroup size="sm" variant="ghost" className="fms-comment-actions" aria-label={t.commentActions}>
           {c.canResolve&&<Tooltip>
-            <Button size="sm" variant="ghost" isIconOnly aria-label={c.resolved?t.commentReopen:t.commentResolve} data-active={c.resolved} isDisabled={busy} onPress={()=>void mutate(s=>transport.update(workspace,entry,c.id,{revision:c.revision,resolved:!c.resolved},s))}>
+            <Button size="sm" variant="ghost" isIconOnly aria-label={c.resolved?t.commentReopen:t.commentResolve} data-active={c.resolved} isDisabled={busy} onPress={()=>void mutate(s=>update(workspace,entry,c.id,{revision:c.revision,resolved:!c.resolved},s))}>
               <Icon icon={c.resolved?RefreshIcon:Tick01Icon} size={18}/>
             </Button>
             <Tooltip.Content UNSTABLE_portalContainer={overlayRoot??portal}>{c.resolved?t.commentReopen:t.commentResolve}</Tooltip.Content>
@@ -92,7 +98,7 @@ export function FileComments({workspace,entry,transport,t,portal,controls}:{work
       </header>
       <p>{c.document?c.document.map((run,i)=>run.type==='text'?run.text:<span key={i} className="fms-comment-mention">@{run.name??t.commentMember}</span>):c.body}</p>
     </article>}/>
-    {page?.canCreate&&<form className="fms-comment-composer" onSubmit={e=>{e.preventDefault();if(!body.trim())return;void mutate(s=>editing?transport.update(workspace,entry,editing.id,{revision:editing.revision,body,document:runs,mentions:mentions.map(m=>m.memberId)},s):transport.create(workspace,entry,{body,document:runs,mentions:mentions.map(m=>m.memberId),key:draftKey.current},s),true);}}>
+    {page?.canCreate&&<form className="fms-comment-composer" onSubmit={e=>{e.preventDefault();if(!body.trim())return;void mutate(s=>editing&&update?update(workspace,entry,editing.id,{revision:editing.revision,body,document:runs,mentions:mentions.map(m=>m.memberId)},s):transport.create(workspace,entry,{body,document:runs,mentions:mentions.map(m=>m.memberId),key:draftKey.current},s),true);}}>
       <TextField fullWidth aria-label={editing?t.commentEditing:t.commentAdd} isDisabled={busy}>
         <InputGroup fullWidth className="fms-comment-input">
           <CommentEditor ref={textInput} label={editing?t.commentEditing:t.commentAdd} placeholder={t.commentAdd} disabled={busy} listId={mentionListId} activeId={mentionOpen?`${mentionListId}-${activePerson}`:undefined} onChange={(text,document,query)=>{setBody(text);setRuns(document);setMatch(query);}} onKeyDown={event=>{
@@ -118,7 +124,7 @@ export function FileComments({workspace,entry,transport,t,portal,controls}:{work
       </div>}
       {editing&&<Button size="sm" variant="ghost" onPress={()=>{setEditing(null);setBody('');setRuns([]);textInput.current?.replace([]);setMentions([]);}}>{t.cancel}</Button>}
     </form>}
-    {removing&&<Modal><Modal.Backdrop isOpen onOpenChange={open=>{if(!open&&!busy)setRemoving(null);}} UNSTABLE_portalContainer={overlayRoot??portal}><Modal.Container size="sm" placement="center"><Modal.Dialog aria-label={t.commentDelete}><Modal.CloseTrigger/><Modal.Header><Modal.Heading>{t.commentDelete}</Modal.Heading></Modal.Header><Modal.Body>{t.commentDeleteHint}</Modal.Body><Modal.Footer><Button variant="tertiary" isDisabled={busy} onPress={()=>setRemoving(null)}>{t.cancel}</Button><Button variant="danger" isDisabled={busy} onPress={()=>void mutate(s=>transport.update(workspace,entry,removing.id,{revision:removing.revision,delete:true},s))}>{t.commentRemove}</Button></Modal.Footer></Modal.Dialog></Modal.Container></Modal.Backdrop></Modal>}
+    {removing&&update&&<Modal><Modal.Backdrop isOpen onOpenChange={open=>{if(!open&&!busy)setRemoving(null);}} UNSTABLE_portalContainer={overlayRoot??portal}><Modal.Container size="sm" placement="center"><Modal.Dialog aria-label={t.commentDelete}><Modal.CloseTrigger/><Modal.Header><Modal.Heading>{t.commentDelete}</Modal.Heading></Modal.Header><Modal.Body>{t.commentDeleteHint}</Modal.Body><Modal.Footer><Button variant="tertiary" isDisabled={busy} onPress={()=>setRemoving(null)}>{t.cancel}</Button><Button variant="danger" isDisabled={busy} onPress={()=>void mutate(s=>update(workspace,entry,removing.id,{revision:removing.revision,delete:true},s))}>{t.commentRemove}</Button></Modal.Footer></Modal.Dialog></Modal.Container></Modal.Backdrop></Modal>}
     <div ref={setOverlayRoot} className="fms-comments-overlays"/>
   </section>;
 }

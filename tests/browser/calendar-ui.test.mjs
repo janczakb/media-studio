@@ -48,18 +48,18 @@ test('HeroUI date presets and clear controls retain UTC dates across two isolate
     await page.goto(origin);
     const first=page.locator('#first');
     const second=page.locator('#second');
-    await first.getByRole('button',{name:'Filters',exact:true}).click();
-    const dialog=first.getByRole('dialog',{name:'Filters',exact:true});
+    await first.getByRole('button',{name:'Date & size',exact:true}).click();
+    const dialog=first.getByRole('dialog',{name:'Date & size',exact:true});
     await expect(dialog.locator('[data-slot="date-picker"]')).toHaveCount(2);
     await expect(dialog.locator('[data-slot="date-picker"]').getByRole('spinbutton')).toHaveCount(6);
     await dialog.getByRole('button',{name:'Last 7 days',exact:true}).click();
     await dialog.getByRole('button',{name:'Apply filters',exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>window.applied.first)).toEqual({dateFrom:'2026-11-01',dateTo:'2026-11-07'});
-    await first.getByRole('button',{name:/^Filters/}).click();
+    await first.getByRole('button',{name:'Date & size'}).click();
     await dialog.getByRole('button',{name:'Clear date: From date',exact:true}).click();
     await dialog.getByRole('button',{name:'Apply filters',exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>window.applied.first)).toEqual({dateTo:'2026-11-07'});
-    await second.getByRole('button',{name:'Filters',exact:true}).click();
+    await second.getByRole('button',{name:'Date & size',exact:true}).click();
     await second.getByRole('button',{name:'Last 30 days',exact:true}).click();
     await second.getByRole('button',{name:'Apply filters',exact:true}).click();
     assert.deepEqual(await page.evaluate(()=>window.applied),{first:{dateTo:'2026-11-07'},second:{dateFrom:'2026-10-09',dateTo:'2026-11-07'}});
@@ -74,8 +74,8 @@ test('nested calendar accepts a date with mouse and Enter, closes with Escape an
     await page.clock.setFixedTime(new Date('2026-11-07T12:00:00Z'));
     await page.goto(origin);
     const first=page.locator('#first');
-    await first.getByRole('button',{name:'Filters',exact:true}).click();
-    const dialog=first.getByRole('dialog',{name:'Filters',exact:true});
+    await first.getByRole('button',{name:'Date & size',exact:true}).click();
+    const dialog=first.getByRole('dialog',{name:'Date & size',exact:true});
     const trigger=dialog.getByRole('button',{name:'Choose date From date',exact:true});
     await trigger.click();
     const calendar=first.locator('[data-slot="calendar"]');
@@ -90,7 +90,7 @@ test('nested calendar accepts a date with mouse and Enter, closes with Escape an
     await expect(calendar).toHaveCount(0);
     await dialog.getByRole('button',{name:'Apply filters',exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>window.applied.first)).toEqual({dateFrom:'2026-11-03'});
-    await first.getByRole('button',{name:/^Filters/}).click();
+    await first.getByRole('button',{name:'Date & size'}).click();
     await trigger.click();await expect(calendar).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(calendar).toHaveCount(0);await expect(dialog).toBeVisible();await expect(trigger).toBeFocused();
@@ -105,8 +105,8 @@ test('segmented date fields support keyboard replacement without a native date p
     await page.clock.setFixedTime(new Date('2026-11-07T12:00:00Z'));
     await page.goto(origin);
     const first=page.locator('#first');
-    await first.getByRole('button',{name:'Filters',exact:true}).click();
-    const dialog=first.getByRole('dialog',{name:'Filters',exact:true});
+    await first.getByRole('button',{name:'Date & size',exact:true}).click();
+    const dialog=first.getByRole('dialog',{name:'Date & size',exact:true});
     await dialog.getByRole('button',{name:'Last 7 days',exact:true}).click();
     await dialog.getByRole('button',{name:'Clear date: From date',exact:true}).click();
     for(const [segment,value] of [['month','10'],['day','15'],['year','2025']]){

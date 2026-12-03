@@ -43,16 +43,12 @@ final class SourceImportsController
                 $mounts[] = ['key' => $key, 'label' => (string) ($configuration['label'] ?? $key), 'canImport' => is_string($configuration['inventory'] ?? null)];
             }
         }
-        $rows = DB::table('fms_source_imports')->where('workspace_id', $w->id)->orderByDesc('created_at')->orderByDesc('id')->limit(30)->get();
-        $items = [];
-        foreach ($rows as $row) {
-            $mount = DiskMount::find($row->mount_key);
-            if ($mount !== null && $mount->allows($w, $principal)) {
-                $items[] = $this->payload($row);
-            }
-        }
+        $rows = DB::table('fms_source_imports')->where('workspace_id', $w->id)
+            ->whereIn('mount_key', array_column($mounts, 'key'))
+            ->orderByDesc('created_at')->orderByDesc('id')->limit(30)->get();
 
-        return response()->json(['sources' => $mounts, 'items' => $items]);
+        return response()->json(['sources' => $mounts, 'items' => $rows->map(fn (object $row): array => $this->payload($row, $principal))])
+            ->header('Cache-Control', 'private, no-store');
     }
 
     public function store(Request $request, string $workspace): JsonResponse
@@ -76,7 +72,7 @@ final class SourceImportsController
             return DB::table('fms_source_imports')->where('id', $id)->first();
         }, 3);
 
-        return response()->json($this->payload($row), 201);
+        return response()->json($this->payload($row, $principal), 201);
     }
 
     public function step(Request $request, string $workspace, string $run): JsonResponse
@@ -90,7 +86,7 @@ final class SourceImportsController
             abort_unless($row->principal_type === $principal->type && $row->principal_id === $principal->id, 403, 'Only the initiating administrator can advance this import.');
             $mount = $this->mount($row->mount_key, $w, $principal);
             abort_unless($mount->revision() === $row->mount_revision, 409, 'Source configuration changed.');
-            abort_unless((int) $row->revision === $data['revision'] && in_array($row->state, ['ready', 'running'], true) && ($row->lease_until === null || strtotime($row->lease_until) < time()), 409, 'Import changed or another batch is running.');
+            abort_unless((int) $row->revision === (int) $data['revision'] && in_array($row->state, ['ready', 'running'], true) && ($row->lease_until === null || strtotime($row->lease_until) < time()), 409, 'Import changed or another batch is running.');
             DB::table('fms_source_imports')->where('id', $run)->update(['state' => 'running', 'lease_token' => $token, 'lease_until' => now()->addMinutes(5), 'updated_at' => now()]);
 
             return $row;
@@ -98,13 +94,16 @@ final class SourceImportsController
         try {
             $mount = $this->mount($row->mount_key, $w, $principal);
             $page = InventoryPage::read($mount, (int) $row->byte_offset, 60, $row->inventory_identity);
-            $publish = function () use ($w, $run, $token, $page) {
-                $fence = function () use ($w, $run, $token): void {
-                    $current = DB::table('fms_source_imports')->where('workspace_id', $w->id)->where('id', $run)->lockForUpdate()->first();
-                    abort_unless($current !== null && $current->state === 'running' && $current->lease_token === $token && strtotime($current->lease_until) > time(), 409, 'This import batch is no longer current.');
-                };
-                $fence();
-                DB::table('fms_source_imports')->where('id', $run)->where('lease_token', $token)->update(['byte_offset' => $page['offset'], 'processed' => DB::raw('processed + '.count($page['paths'])), 'state' => $page['offset'] >= $page['bytes'] ? 'completed' : 'ready', 'revision' => DB::raw('revision + 1'), 'lease_token' => null, 'lease_until' => null, 'updated_at' => now()]);
+            $publish = static function () use ($w, $run, $token, $page): void {
+                $changed = DB::table('fms_source_imports')->where('workspace_id', $w->id)->where('id', $run)
+                    ->where('state', 'running')->where('lease_token', $token)->where('lease_until', '>', now())
+                    ->increment('processed', count($page['paths']), [
+                        'byte_offset' => $page['offset'],
+                        'state' => $page['offset'] >= $page['bytes'] ? 'completed' : 'ready',
+                        'revision' => DB::raw('revision + 1'),
+                        'lease_token' => null, 'lease_until' => null, 'updated_at' => now(),
+                    ]);
+                abort_unless($changed === 1, 409, 'This import batch is no longer current.');
             };
             if ($page['paths'] !== []) {
                 app(DiskIndexer::class)->importPage($principal, $workspace, $row->mount_key, $page['paths'], true, $publish);
@@ -116,7 +115,7 @@ final class SourceImportsController
             throw $error;
         }
 
-        return response()->json($this->payload(DB::table('fms_source_imports')->where('id', $run)->first()));
+        return response()->json($this->payload(DB::table('fms_source_imports')->where('id', $run)->firstOrFail(), $principal));
     }
 
     public function update(Request $request, string $workspace, string $run): JsonResponse
@@ -127,7 +126,7 @@ final class SourceImportsController
             $row = DB::table('fms_source_imports')->where('workspace_id', $w->id)->where('id', $run)->lockForUpdate()->first();
             abort_if($row === null, 404);
             $this->mount($row->mount_key, $w, $principal);
-            abort_unless((int) $row->revision === $data['revision'] && ! in_array($row->state, ['completed', 'cancelled'], true), 409);
+            abort_unless((int) $row->revision === (int) $data['revision'] && ! in_array($row->state, ['completed', 'cancelled'], true), 409);
             abort_unless($data['action'] !== 'resume' || ($row->principal_type === $principal->type && $row->principal_id === $principal->id), 403);
             DB::table('fms_source_imports')->where('id', $run)->update(['state' => match ($data['action']) {
                 'pause' => 'paused', 'resume' => 'ready', 'cancel' => 'cancelled'
@@ -136,13 +135,11 @@ final class SourceImportsController
             return DB::table('fms_source_imports')->where('id', $run)->first();
         }, 3);
 
-        return response()->json($this->payload($row));
+        return response()->json($this->payload($row, $principal));
     }
 
-    private function payload(object $row): array
+    private function payload(object $row, Principal $principal): array
     {
-        $principal = Principal::fromUser(request()->user());
-
         return ['canAdvance' => $row->principal_type === $principal->type && $row->principal_id === $principal->id, 'id' => $row->id, 'mount' => $row->mount_key, 'state' => $row->state, 'revision' => (int) $row->revision, 'processed' => (int) $row->processed, 'progress' => (int) $row->inventory_bytes === 0 ? ($row->state === 'completed' ? 100 : 0) : min(100, (int) floor(100 * $row->byte_offset / $row->inventory_bytes))];
     }
 }

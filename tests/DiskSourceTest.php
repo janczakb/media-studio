@@ -49,6 +49,34 @@ final class DiskSourceTest extends TestCase
         $this->get($this->url($workspace, 'entries/'.$file['id'].'/content').'?v='.$file['versionId'])->assertNotFound();
     }
 
+    public function test_replaying_a_page_loads_file_and_folder_mappings_together_without_mutations(): void
+    {
+        $workspace = $this->workspace();
+        $principal = new Principal('user', 'member-uuid-001');
+        $indexer = app(DiskIndexer::class);
+        $paths = [];
+        for ($i = 0; $i < 120; $i++) {
+            $paths[] = $path = "legacy/campaign/nested/document-$i.txt";
+            Storage::disk('external')->put($path, 'existing');
+        }
+        $indexer->importPage($principal, $workspace, 'archive', $paths, true);
+
+        DB::enableQueryLog();
+        try {
+            $this->assertSame(['inspected' => 120, 'imported' => 120], $indexer->importPage($principal, $workspace, 'archive', $paths, true));
+            $queries = array_column(DB::getQueryLog(), 'query');
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        $sourceQueries = array_values(array_filter($queries, static fn (string $sql): bool => str_contains($sql, 'fms_disk_sources')));
+        $this->assertCount(1, $sourceQueries);
+        $this->assertStringStartsWith('select', strtolower($sourceQueries[0]));
+        $this->assertDatabaseCount('fms_disk_sources', 123);
+        $this->assertDatabaseCount('fms_asset_versions', 120);
+        $this->assertSame(1, DB::table('fms_navigation_changes')->where('kind', 'source')->count());
+    }
+
     public function test_changed_source_is_not_served_as_previous_version(): void
     {
         $workspace = $this->workspace();
@@ -56,7 +84,13 @@ final class DiskSourceTest extends TestCase
         app(DiskIndexer::class)->importPage($principal, $workspace, 'archive', ['legacy/campaign/readme.txt'], true);
         $row = DB::table('fms_entries as e')->join('fms_asset_versions as v', 'v.id', '=', 'e.current_version_id')->where('e.kind', 'file')->first(['e.*', 'v.disk', 'v.object_key']);
         $ws = DB::table('fms_workspaces')->where('public_id', $workspace)->first();
-        app(DiskSourceAccess::class)->original($ws, $principal, $row);
+        DB::enableQueryLog();
+        try {
+            app(DiskSourceAccess::class)->original($ws, $principal, $row);
+            $this->assertCount(1, DB::getQueryLog());
+        } finally {
+            DB::disableQueryLog();
+        }
         Storage::disk('external')->put('legacy/campaign/readme.txt', 'changed source with different bytes');
         $this->expectException(HttpException::class);
         app(DiskSourceAccess::class)->original($ws, $principal, $row);

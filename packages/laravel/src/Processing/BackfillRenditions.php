@@ -9,7 +9,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
-use UseFlex\MediaStudio\DocumentThumbnails\DocumentThumbnails;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
 
@@ -59,6 +58,7 @@ final class BackfillRenditions extends Command
         $workspace = $access->resolveForWorker($principal, $workspaceId, $tenant, write: true, operation: 'files.optimize');
         $rows = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', '>', $after)
             ->where('source_kind', $source)->whereNull('trashed_at')->orderBy('id')->limit($limit)->get();
+        $planner = app(RenditionPlanner::class);
         $eligible = $queued = 0;
         foreach ($rows as $row) {
             if ($source === 'disk') {
@@ -71,7 +71,7 @@ final class BackfillRenditions extends Command
                     throw $error;
                 }
             }
-            if (! $processor->supports($row) && app(DocumentThumbnails::class)->recipe($row) === null) {
+            if ($planner->recipes($workspace, $row, $principal) === []) {
                 continue;
             }
             $eligible++;

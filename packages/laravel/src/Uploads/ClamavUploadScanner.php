@@ -8,16 +8,29 @@ use RuntimeException;
 
 final class ClamavUploadScanner implements UploadScanner
 {
-    public function isClean($stream, int $size, string $sha256): bool
+    public function available(): bool
     {
-        $endpoint = config('media-studio.upload.quarantine.endpoint');
-        if (! is_string($endpoint) || (! str_starts_with($endpoint, 'unix:///') && ! str_starts_with($endpoint, 'tcp://'))) {
-            throw new RuntimeException('Configure a private ClamAV socket.');
+        $socket = @stream_socket_client($this->endpoint(), timeout: 1);
+        if ($socket === false) {
+            return false;
         }
 
+        try {
+            $deadline = microtime(true) + 1;
+            $this->write($socket, "nPING\n", $deadline);
+            $this->timeout($socket, $deadline);
+
+            return fgets($socket, 32) === "PONG\n";
+        } finally {
+            fclose($socket);
+        }
+    }
+
+    public function isClean($stream, int $size, string $sha256): bool
+    {
         $timeout = max(1, min(120, (int) config('media-studio.upload.quarantine.timeout_seconds', 30)));
         $deadline = microtime(true) + $timeout;
-        $socket = @stream_socket_client($endpoint, timeout: min($timeout, 5));
+        $socket = @stream_socket_client($this->endpoint(), timeout: min($timeout, 5));
         if ($socket === false) {
             throw new RuntimeException('The upload scanner is unavailable.');
         }
@@ -65,6 +78,16 @@ final class ClamavUploadScanner implements UploadScanner
         } finally {
             fclose($socket);
         }
+    }
+
+    private function endpoint(): string
+    {
+        $endpoint = config('media-studio.upload.quarantine.endpoint');
+        if (! is_string($endpoint) || (! str_starts_with($endpoint, 'unix:///') && ! str_starts_with($endpoint, 'tcp://'))) {
+            throw new RuntimeException('Configure a private ClamAV socket.');
+        }
+
+        return $endpoint;
     }
 
     private function write($socket, string $frame, float $deadline): void

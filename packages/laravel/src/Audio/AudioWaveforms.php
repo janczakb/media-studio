@@ -12,6 +12,7 @@ use RuntimeException;
 use Symfony\Component\Process\ExecutableFinder;
 use Throwable;
 use UseFlex\MediaCore\Process\ProcessExecutor;
+use UseFlex\MediaCore\Storage\VerifiedStreamCopy;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
@@ -108,10 +109,10 @@ final class AudioWaveforms
             }
             $source = Storage::disk($version->disk)->readStream($version->object_key);
             $path = stream_get_meta_data($input)['uri'];
-            if (! is_resource($source) || stream_copy_to_stream($source, $input, $this->maxBytes() + 1) !== (int) $version->size_bytes
-                || ($version->sha256 !== null && ! hash_equals($version->sha256, hash_file('sha256', $path)))) {
+            if (! is_resource($source)) {
                 throw new RuntimeException('audio_waveform_source_changed');
             }
+            VerifiedStreamCopy::copy($source, $input, (int) $version->size_bytes, $version->sha256);
 
             $maxSeconds = max(1, min(14400, (int) config('media-studio.processing.audio_waveforms.max_seconds', 7200)));
             $outputPath = stream_get_meta_data($output)['uri'];

@@ -20,9 +20,9 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('fms_archive_jobs', function (Blueprint $table): void {
+            $table->dropForeign(['share_id']);
             $table->dropIndex('fms_shared_archive_jobs');
-            $table->dropConstrainedForeignId('share_id');
-            $table->dropColumn('share_revision');
+            $table->dropColumn(['share_id', 'share_revision']);
         });
     }
 };

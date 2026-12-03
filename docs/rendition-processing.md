@@ -39,7 +39,7 @@ its files and its retention policy.
 
 ## Generate video posters and playback previews
 
-Video processing is optional and uses a background queue. Set
+Video processing is optional and can run through a background queue or a scheduled Artisan command. Set
 `FLEX_MEDIA_STUDIO_FFMPEG` to the absolute path of the FFmpeg executable.
 On macOS, Homebrew's `ffmpeg-full` includes both poster encoders.
 
@@ -74,15 +74,15 @@ Schedule::command('media-studio:renditions:reconcile --limit=100')
     ->withoutOverlapping();
 ```
 
-Studio retries undispatched jobs, dispatch failures and expired processing
-leases, subject to retry limits. Workers recheck workspace permissions and the
-source version before publishing. A file with changed bytes is rejected. An
-unavailable variant keeps the corresponding placeholder visible until a valid
-output is ready.
+Studio retries undispatched jobs, temporary renderer or storage failures and expired processing leases. A worker only processes renditions assigned to its processing identity. Workspaces paused by an exclusive operation are skipped before the candidate limit.
+
+The reconciler marks an expired final processing attempt or exhausted queue dispatch as failed. Changed source bytes, unsupported images and rejected document archives stop automatic attempts. Repair the underlying problem and retry the job in Administration or refresh the rendition explicitly. An already published thumbnail remains available while its replacement is being retried.
+
+Native workers record the intended output key before writing to storage. Publication clears that record. If the worker is interrupted or immediate cleanup fails, the existing `media-studio:renditions:prune` command can remove the unpublished output after a 24-hour grace period. Run its dry mode first and schedule `--apply` for workspaces where you want the cleanup to run automatically. The command confirms the object belongs to the workspace and checks for surviving references before deletion. It uses recorded keys instead of listing a storage bucket.
 
 ## Share identical small-image outputs
 
-Native image batches process the largest requested bounds first. When smaller
+Native image batches prioritize the card thumbnail. A higher-quality variant that can supply the same thumbnail bytes takes priority within that shared group. When smaller
 profiles resolve to the same geometry and compatible settings, their named
 renditions reference the already-published object rather than encoding and
 storing another copy. With the default profile, an 80×40 image has one physical
@@ -119,33 +119,74 @@ AVIF requires encoder support in the installed GD or ImageMagick build. Automati
 
 Quality and effort settings control compression, but different encoders may produce different file sizes from Sharp. AVIF is not guaranteed to be smaller than WebP for every image.
 
-## Generate images without a permanent queue worker
+## Choose how thumbnails run
 
-Use command mode if your hosting can run Laravel scheduled commands but does not maintain a queue worker:
+Choose execution independently for each family in `config/media-studio.php`. Rendering takes place on the PHP host or processing host and needs local temporary space, including when you store originals and thumbnails on S3.
+
+Start with [the command setup for hosting without a worker](#shared-hosting-or-a-server-without-a-persistent-worker) or [a worker for heavier profiles](#a-worker-for-heavy-profiles). For renderer-specific options, see [images](/image-conversions), [PDF, Office and text](/document-thumbnails), and [video](/video-thumbnails).
+
+| Setting | Queue | Command | Inline |
+| --- | --- | --- | --- |
+| `processing.native.image_execution` | Uses the configured processing queue. Laravel's `sync` connection runs this work in the upload process. | Stores pending image jobs for Artisan. | Explicitly runs image conversions after the upload transaction commits, even if the configured queue is asynchronous. Upload time includes rendering. |
+| `processing.video.execution` | Requires an asynchronous connection and an FFmpeg worker. | Stores pending posters and enabled playback conversions for Artisan. | — |
+| `processing.document_thumbnails.execution` | Requires an asynchronous document queue. | Stores pending first-page or text thumbnails for Artisan. | Requires `allow_inline => true` for the individual generator profile. Keep expensive or untrusted Office conversions on an isolated processing host. |
+
+Document MIME profiles can override their execution mode. The execution mode for a document is saved in its recipe. Image and video workers read their execution settings from the current configuration.
+
+### Shared hosting or a server without a persistent worker
+
+Merge these settings into your published configuration. This example creates image thumbnails and PDF thumbnails, and produces video posters if FFmpeg is installed. Other document formats still need their own generator profiles.
 
 ```php
-// config/media-studio.php — inside processing.native
-'image_execution' => 'command',
+'processing' => [
+    'native' => ['image_execution' => 'command'],
+    'video' => [
+        'enabled' => true,
+        'execution' => 'command',
+        'ffmpeg' => '/usr/bin/ffmpeg',
+        'poster' => true,
+        'compress' => false,
+    ],
+    'document_thumbnails' => [
+        'enabled' => true,
+        'execution' => 'command',
+        'pdf_binary' => '/usr/bin/pdftoppm',
+    ],
+],
 ```
 
-Uploads and explicit backfill record pending image conversions without generating them in the upload request. Run a bounded batch manually:
+Upload requests record and return the pending work. From your application directory, run all command-mode families together:
 
 ```bash
-php artisan media-studio:renditions:reconcile --images --limit=100 --max-seconds=60
+php artisan media-studio:renditions:reconcile --run --limit=50 --max-seconds=45
 ```
 
-Or schedule it in your application:
+For unattended generation, register one Laravel scheduled command and make sure your hosting runs Laravel's scheduler:
 
 ```php
 use Illuminate\Support\Facades\Schedule;
 
-Schedule::command('media-studio:renditions:reconcile --images --limit=100 --max-seconds=60')
+Schedule::command('media-studio:renditions:reconcile --run --limit=50 --max-seconds=45')
     ->everyMinute()
     ->withoutOverlapping();
 ```
 
-Your server must run Laravel's scheduler. Pending statuses remain available after reload, and Studio's existing processing UI reflects completed variants. This also supports explicitly enabled image conversions from imported disk sources. Document thumbnail execution and video processing retain their own settings. Use `--documents` separately for document thumbnails; it cannot be combined with `--images`.
+If your hosting has no scheduler, run the same Artisan command manually when you need thumbnails. You can also choose `inline` for images, and for explicitly enabled document profiles, if your HTTP request can accommodate rendering. Video remains available through the Artisan command. If you have no background process or command-line access, use inline for those supported types and choose a host that can run the relevant encoders for video processing.
 
-`--limit` bounds candidate rendition rows, not the number of output files: one admitted image batch can generate its configured variants together. The time budget stops admitting new batches; it does not interrupt an encoder already running. Keep source size, pixel and memory limits appropriate for your server. A failed image is recorded and does not prevent later admitted image batches from being attempted; the command returns a failure exit code if any batch fails. Existing attempt limits still apply.
+### A worker for heavy profiles
 
-The default `image_execution` is `queue`, preserving the configured queue connection's behavior. Processing still runs on your PHP server and uses temporary local space even when originals and all generated files are stored on S3.
+Use an asynchronous Laravel driver such as Redis or database and keep a worker listening to the configured connection and queue. Videos inherit `processing.connection` and `processing.queue` unless `processing.video.connection` or `processing.video.queue` overrides them. Documents have their own connection and queue settings. Schedule the [recovery command](#recover-interrupted-processing) for queue-based work.
+
+`--run` only executes work assigned to command mode. To process existing jobs directly for one family, including existing document recipes saved in queue mode, choose one of `--images`, `--videos`, or `--documents` instead. With no flags the command recovers queue and inline work.
+
+`--limit` caps the candidate rows read per recovery step. Use `--batches` to separately cap how many conversion batches can start. Several presets for the same file version and processing identity count together toward the batch cap, so a library with many presets per file can use a larger candidate window with a conservative batch limit. Terminal-state recovery has a separate row cap of the same size as `--limit`. The command reads candidates in bounded pages. The time budget stops admitting new batches. An encoder already running can finish within its own deadline. A failed batch is recorded and processing continues with the remaining eligible files.
+
+On a shared installation, add `--workspace` with the public workspace ULID from **Workspace settings** to process one library:
+
+```bash
+php artisan media-studio:renditions:reconcile --run --workspace=01J00000000000000000000000 --limit=100 --batches=10 --max-seconds=45
+```
+
+Replace the example ID with the public ID of the intended workspace. Omit the option for a shared runner.
+
+[Audio waveforms](/audio-previews) have their own command and queue. [Application Files thumbnails](/application-files-thumbnails) have their own cache and warming command.

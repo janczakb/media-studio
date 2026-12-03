@@ -11,7 +11,6 @@ use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Identity\TenantIdentity;
-use UseFlex\MediaStudio\Library\Entries;
 use UseFlex\MediaStudio\Storage\Encryption\ConversationTitles;
 use UseFlex\MediaStudio\Storage\Encryption\DatabasePayloads;
 
@@ -27,13 +26,18 @@ final class AssistantController
 
     private function conversation(Principal $principal, object $scope, string $id, bool $lock = false): object
     {
-        $row = DB::table('fms_ai_conversations')->where('workspace_id', $scope->id)->where('principal_key', $principal->key())->where('id', $id)->whereNull('deleted_at')->when($lock, fn ($q) => $q->lockForUpdate())->first();
+        $query = DB::table('fms_ai_conversations')->where('workspace_id', $scope->id)->where('principal_key', $principal->key())->where('id', $id)->whereNull('deleted_at');
+        $row = $lock ? $query->lockForUpdate()->first() : $query->select('fms_ai_conversations.*')
+            ->selectSub(DB::table('fms_ai_runs')->whereColumn('id', 'fms_ai_conversations.active_run')
+                ->whereIn('state', ['queued', 'running'])->select('updated_at'), 'active_run_updated_at')->first();
         abort_if($row === null, 404);
         if ($row->active_run !== null) {
-            $run = DB::table('fms_ai_runs')->where('id', $row->active_run)->first();
-            if ($run && in_array($run->state, ['queued', 'running'], true) && strtotime($run->updated_at) < time() - 600) {
-                RunAssistant::finish($run->id, 'failed', 'The response timed out. Start a new message.');
-                $row->active_run = null;
+            $updated = $lock ? DB::table('fms_ai_runs')->where('id', $row->active_run)
+                ->whereIn('state', ['queued', 'running'])->value('updated_at') : $row->active_run_updated_at;
+            $staleBefore = now()->subMinutes(10);
+            if ($updated !== null && strtotime($updated) < $staleBefore->getTimestamp()) {
+                $finished = RunAssistant::finish($row->active_run, 'failed', 'The response timed out. Start a new message.', $staleBefore);
+                $row->active_run = $finished ? null : DB::table('fms_ai_conversations')->where('id', $row->id)->value('active_run');
             }
         }
 
@@ -88,13 +92,17 @@ final class AssistantController
         $row = $this->conversation($principal, $scope, $conversation);
         $page = $request->validate(['before' => ['nullable', 'ulid', 'prohibits:after'], 'after' => ['nullable', 'ulid']]);
         $query = DB::table('fms_ai_messages')->where('conversation_id', $row->id);
-        $messages = (clone $query)->when($page['before'] ?? null, fn ($q, $id) => $q->where('id', '<', $id))->when($page['after'] ?? null, fn ($q, $id) => $q->where('id', '>', $id))
-            ->orderBy('id', isset($page['after']) ? 'asc' : 'desc')->limit(30)->get(['id', 'role', 'content', 'run_id'])->sortBy('id')->values();
+        $forward = isset($page['after']);
+        $window = (clone $query)->when($page['before'] ?? null, fn ($q, $id) => $q->where('id', '<', $id))->when($page['after'] ?? null, fn ($q, $id) => $q->where('id', '>', $id))
+            ->orderBy('id', $forward ? 'asc' : 'desc')->limit(31)->get(['id', 'role', 'content', 'run_id']);
+        $more = $window->count() > 30;
+        $messages = $window->take(30)->sortBy('id')->values();
         $first = $messages->first()?->id;
         $last = $messages->last()?->id;
-        $older = $first && (clone $query)->where('id', '<', $first)->exists() ? $first : null;
-        $newer = $last && (clone $query)->where('id', '>', $last)->exists() ? $last : null;
-        $files = DB::table('fms_ai_attachments')->where('conversation_id', $row->id)->where('principal_key', $principal->key())->whereIn('run_id', $messages->pluck('run_id')->all())->limit(150)->get(['id', 'run_id', 'name', 'bytes', 'mime', 'state'])->groupBy('run_id');
+        $older = $first && ($forward ? (clone $query)->where('id', '<', $first)->exists() : $more) ? $first : null;
+        $newer = $last && ($forward ? $more : (isset($page['before']) && (clone $query)->where('id', '>', $last)->exists())) ? $last : null;
+        $runs = $messages->where('role', 'user')->pluck('run_id')->unique()->all();
+        $files = $runs === [] ? collect() : DB::table('fms_ai_attachments')->where('conversation_id', $row->id)->where('principal_key', $principal->key())->whereIn('run_id', $runs)->limit(150)->get(['id', 'run_id', 'name', 'bytes', 'mime', 'state'])->groupBy('run_id');
         foreach ($messages as $message) {
             $message->content = app(DatabasePayloads::class)->open('fms_ai_messages', $message->id, 'content', $message->content);
             $message->attachments = $message->role === 'user' ? ($files[$message->run_id] ?? collect())->map(static fn ($file) => ['id' => $file->id, 'name' => $file->name, 'size' => (int) $file->bytes, 'mimeType' => $file->mime, 'available' => $file->state === 'ready'])->all() : [];
@@ -120,12 +128,7 @@ final class AssistantController
         $model = $models[$data['model']] ?? null;
         abort_if($model === null, 422, 'Choose a configured model.');
         // Verify every attachment before accepting the turn. IDs are resolved again in the worker.
-        foreach ($data['entries'] ?? [] as $id) {
-            $entry = app(Entries::class)->resolve($scope->id, $id);
-            abort_if($entry->trashed_at !== null, 404);
-            abort_if(app(SourcePolicy::class)->visible($scope, $principal, [$entry]) === [], 404);
-            app(SourcePolicy::class)->readable($scope, $principal, $entry);
-        }
+        app(SourcePolicy::class)->visibleEntriesById($scope, $principal, $data['entries'] ?? []);
         [$run, $created] = DB::transaction(function () use ($principal, $scope, $conversation, $data, $model): array {
             $row = $this->conversation($principal, $scope, $conversation, true);
             $previous = DB::table('fms_ai_runs')->where('conversation_id', $row->id)->where('request_key', $data['key'])->first();
@@ -136,9 +139,9 @@ final class AssistantController
             }
             abort_if($row->active_run !== null, 409, 'A response is already in progress.');
             DB::table('fms_ai_slots')->insertOrIgnore(['key' => $principal->key(), 'active' => 0]);
-            $slot = DB::table('fms_ai_slots')->where('key', $principal->key())->lockForUpdate()->first();
-            abort_if($slot->active >= max(1, min(8, (int) config('media-studio.assistant.max_active_runs', 2))), 429, 'Too many active responses. Wait for one to finish.');
-            DB::table('fms_ai_slots')->where('key', $principal->key())->increment('active');
+            $limit = max(1, min(8, (int) config('media-studio.assistant.max_active_runs', 2)));
+            $reserved = DB::table('fms_ai_slots')->where('key', $principal->key())->where('active', '<', $limit)->increment('active');
+            abort_unless($reserved === 1, 429, 'Too many active responses. Wait for one to finish.');
             $id = (string) Str::ulid();
             DB::table('fms_ai_runs')->insert(app(DatabasePayloads::class)->protect('fms_ai_runs', $id, ['id' => $id, 'conversation_id' => $row->id, 'request_key' => $data['key'], 'slot_key' => $principal->key(), 'request_hash' => hash('sha256', json_encode($data, JSON_THROW_ON_ERROR)), 'state' => 'queued', 'model_key' => $data['model'], 'provider' => $model['provider'], 'model' => $model['model'], 'context' => json_encode($data['entries'] ?? [], JSON_THROW_ON_ERROR), 'created_at' => now(), 'updated_at' => now()]));
             app(AssistantAttachments::class)->claim($data['attachments'] ?? [], $scope, $principal, $id, $row->id);
@@ -249,30 +252,44 @@ final class AssistantController
         $data = $request->validate(['after' => ['nullable', 'integer', 'min:0']]);
         $after = (int) ($data['after'] ?? 0);
 
-        return response()->stream(function () use ($workspace, $principal, $scope, $run, $after): void {
-            $end = microtime(true) + 25;
+        return response()->stream(function () use ($workspace, $principal, $scope, $conversation, $run, $after): void {
+            $deadline = hrtime(true) + 25_000_000_000;
             $tenant = TenantIdentity::fromWorkspace($scope);
-            do {
-                app(WorkspaceAccess::class)->resolveForWorker($principal, $workspace, $tenant, operation: 'ai.view');
-                $events = DB::table('fms_ai_events')->where('run_id', $run)->where('id', '>', $after)->orderBy('id')->limit(100)->get();
-                foreach ($events as $event) {
+            $access = app(WorkspaceAccess::class);
+            $payloads = app(DatabasePayloads::class);
+            $pageSize = 100;
+            while (! connection_aborted() && hrtime(true) < $deadline) {
+                $access->resolveForWorker($principal, $workspace, $tenant, operation: 'ai.view');
+                // The final event and the terminal state are committed together.
+                // Read both in one statement so neither can overtake the other.
+                $page = DB::table('fms_ai_runs as run')->leftJoin('fms_ai_events as event', function ($join) use ($after): void {
+                    $join->on('event.run_id', '=', 'run.id')->where('event.id', '>', $after);
+                })->where('run.id', $run)->where('run.conversation_id', $conversation)
+                    ->orderBy('event.id')->limit($pageSize)->get(['run.state', 'event.id', 'event.type', 'event.data']);
+                if ($page->isEmpty()) {
+                    break;
+                }
+                foreach ($page as $event) {
+                    if ($event->id === null) {
+                        continue;
+                    }
                     $after = $event->id;
-                    $event->data = app(DatabasePayloads::class)->open('fms_ai_events', $event->id, 'data', $event->data);
-                    echo 'id: '.$event->id."\nevent: ".$event->type."\ndata: ".$event->data."\n\n";
+                    $data = $payloads->open('fms_ai_events', $event->id, 'data', $event->data);
+                    echo 'id: '.$event->id."\nevent: ".$event->type."\ndata: ".$data."\n\n";
                 }
                 echo ": heartbeat\n\n";
                 if (ob_get_level()) {
                     ob_flush();
                 }
                 flush();
-                if ($events->count() < 100 && ! in_array(DB::table('fms_ai_runs')->where('id', $run)->value('state'), ['queued', 'running'], true)) {
-                    break;
+
+                if ($page->count() < $pageSize) {
+                    if (! in_array($page->first()->state, ['queued', 'running'], true)) {
+                        break;
+                    }
+                    usleep(250000);
                 }
-                if (connection_aborted()) {
-                    break;
-                }
-                usleep(250000);
-            } while (microtime(true) < $end);
+            }
         }, 200, ['Content-Type' => 'text/event-stream', 'Cache-Control' => 'private, no-store', 'X-Accel-Buffering' => 'no']);
     }
 }

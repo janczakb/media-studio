@@ -34,6 +34,21 @@ final class NotesTest extends TestCase
         $this->getJson($this->url($other, 'notes/'.$note['entry']['id']))->assertNotFound();
     }
 
+    public function test_duplicate_note_names_return_conflict_and_preserve_both_documents(): void
+    {
+        $workspace = $this->workspace();
+        $notes = $this->url($workspace, 'notes');
+        $draft = $this->draft();
+        $this->postJson($notes, $draft)->assertCreated();
+        $this->postJson($notes, [...$draft, 'title' => 'launch brief', 'key' => 'note-request-key-0002'])->assertConflict();
+
+        $other = $this->postJson($notes, [...$draft, 'title' => 'Other brief', 'key' => 'note-request-key-0003'])->assertCreated()->json('entry');
+        $path = $notes.'/'.$other['id'];
+        $this->patchJson($path, [...$draft, 'revision' => (string) $other['revision']])->assertConflict();
+        $this->getJson($path)->assertOk()->assertJsonPath('entry.name', 'Other brief');
+        $this->assertDatabaseCount('fms_notes', 2);
+    }
+
     public function test_notes_reject_unsafe_links_unsupported_nodes_and_missing_permission(): void
     {
         $w = $this->workspace();

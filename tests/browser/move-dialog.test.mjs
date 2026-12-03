@@ -38,7 +38,7 @@ async function open(width=1280,inspect=false,deep=false){
  async createFolder(w,parent,name){window.moveWrites.push({w,parent,name});return folder('created',name);},
  }});
  },deep);
- await page.getByRole('button',{name:'More actions: Report.txt',exact:true}).click();if(inspect){await page.getByRole('menuitem',{name:'File information',exact:true}).click();await page.getByRole('button',{name:'Move',exact:true}).click();}else await page.getByRole('menuitem',{name:'Move',exact:true}).click();
+ await page.getByRole('button',{name:'More actions: Report.txt',exact:true}).click();if(inspect){await page.getByRole('menuitem',{name:'File information',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Move',exact:true}).click();}else await page.getByRole('menuitem',{name:'Move',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Move to…',exact:true});await expect(dialog.getByRole('checkbox',deep?{name:/^Level 0/}:{name:'Archive',exact:true})).toBeVisible();return {page,dialog,errors};
 }
 test('move uses independent expand/select controls and persists the selected destination',async()=>{

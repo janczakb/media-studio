@@ -18,9 +18,21 @@ final class TrashShares
 
     public function removeLegacy(int $limit = 100): void
     {
-        $ids = DB::table('fms_shares')->whereExists(fn ($q) => $q->selectRaw('1')->from('fms_share_entries as se')->join('fms_entries as e', 'e.id', '=', 'se.entry_id')->whereColumn('se.share_id', 'fms_shares.id')->whereNotNull('e.trashed_at'))->orderBy('id')->limit(min(100, max(1, $limit)))->get(['id', 'workspace_id']);
+        $trashedLinks = DB::table('fms_share_entries as se')->join('fms_entries as e', 'e.id', '=', 'se.entry_id')
+            ->whereNotNull('e.trashed_at');
+        $ids = DB::table('fms_shares')->whereExists((clone $trashedLinks)->selectRaw('1')
+            ->whereColumn('se.share_id', 'fms_shares.id')->whereColumn('e.workspace_id', 'fms_shares.workspace_id'))
+            ->orderBy('id')->limit(min(100, max(1, $limit)))->get(['id', 'workspace_id']);
         foreach ($ids->groupBy('workspace_id') as $workspace => $shares) {
-            DB::transaction(fn () => $this->removeQuery((int) $workspace, DB::table('fms_share_entries')->whereIn('share_id', $shares->pluck('id'))->select('share_id')), 3);
+            DB::transaction(function () use ($workspace, $shares, $trashedLinks): void {
+                $locked = DB::table('fms_workspaces')->where('id', $workspace)->lockForUpdate()->first(['id']);
+                if ($locked === null) {
+                    return;
+                }
+                $current = (clone $trashedLinks)->where('e.workspace_id', $workspace)
+                    ->whereIn('se.share_id', $shares->pluck('id'))->select('se.share_id');
+                $this->removeQuery((int) $workspace, $current);
+            }, 3);
         }
     }
 
@@ -28,7 +40,11 @@ final class TrashShares
     {
         // Preserve object receipts for asynchronous storage cleanup instead of cascading them away.
         DB::table('fms_archive_jobs')->where('workspace_id', $workspace)->whereIn('share_id', $shares)
-            ->update(['share_id' => null, 'state' => 'failed', 'expires_at' => now(), 'updated_at' => now()]);
+            ->update([
+                'share_id' => null,
+                'expires_at' => now(),
+                'state' => DB::raw("CASE WHEN state = 'processing' THEN state ELSE 'failed' END"),
+            ]);
         DB::table('fms_shares')->where('workspace_id', $workspace)->whereIn('id', $shares)->delete();
     }
 }

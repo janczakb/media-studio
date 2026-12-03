@@ -16,7 +16,7 @@ final class ResolveFolders
     public function __construct(private WorkspaceAccess $access, private Entries $entries, private UploadAsset $uploads) {}
 
     /** @param list<string> $paths @return list<array{path: string, id: string}> */
-    public function execute(Principal $principal, string $workspaceId, ?string $parent, array $paths): array
+    public function execute(Principal $principal, string $workspaceId, ?string $parent, array $paths, ?callable $workspaceResolver = null, ?callable $checkExisting = null, ?callable $reserveFolder = null): array
     {
         abort_if(count($paths) > 100, 422, 'Resolve at most 100 folder paths at once.');
         $segments = [];
@@ -33,8 +33,8 @@ final class ResolveFolders
         }
         abort_if($cost > 500, 422, 'Resolve at most 500 path segments at once.');
 
-        return DB::transaction(function () use ($principal, $workspaceId, $parent, $segments): array {
-            $workspace = $this->access->resolve($principal, $workspaceId, write: true, lock: true);
+        return DB::transaction(function () use ($principal, $workspaceId, $parent, $segments, $workspaceResolver, $checkExisting, $reserveFolder): array {
+            $workspace = $workspaceResolver ? $workspaceResolver(true) : $this->access->resolve($principal, $workspaceId, write: true, lock: true);
             $base = $this->entries->parentId($workspace->id, $parent, write: true);
             $resolved = [];
             $results = [];
@@ -53,8 +53,10 @@ final class ResolveFolders
                         abort_if($row === null && $siblings->exists(), 409, 'A folder path conflicts with an existing file.');
                         if ($row !== null) {
                             app(SourcePolicy::class)->managed($row);
+                            $checkExisting && $checkExisting($row);
                         }
                         if ($row === null) {
+                            $reserveFolder && $reserveFolder();
                             $created = true;
                             $publicId = (string) Str::ulid();
                             $id = DB::table('fms_entries')->insertGetId([

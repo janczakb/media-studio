@@ -31,6 +31,35 @@ final class TreeTrashTest extends TestCase
         $this->fail('The bounded operation did not finish.');
     }
 
+    public function test_wide_tree_preflight_batches_leaves_and_preserves_exact_progress(): void
+    {
+        config()->set('media-studio.trash.tree_batch_size', 500);
+        $workspace = $this->workspace();
+        $root = $this->folder($workspace, 'Collection');
+        $parent = DB::table('fms_entries')->where('public_id', $root)->first();
+        foreach (array_chunk(range(1, 240), 30) as $batch) {
+            DB::table('fms_entries')->insert(array_map(static fn (int $number): array => [
+                'workspace_id' => $parent->workspace_id, 'parent_id' => $parent->id, 'parent_scope' => $parent->id,
+                'public_id' => (string) Str::ulid(), 'kind' => 'file', 'sort_group' => 1,
+                'name' => "file-$number", 'normalized_name' => "file-$number",
+            ], $batch));
+        }
+        $id = $this->start($workspace, $root);
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $this->postJson($this->url($workspace, 'tree-operations/'.$id.'/advance'))->assertOk()
+                ->assertJsonPath('treeOperation.state', 'completed')
+                ->assertJsonPath('treeOperation.discovered', 241)
+                ->assertJsonPath('treeOperation.examined', 241);
+            self::assertLessThan(45, count(DB::getQueryLog()));
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        $this->assertSame(241, DB::table('fms_entries')->where('trash_group_id', $id)->count());
+    }
+
     public function test_reusing_a_trashed_folder_name_blocks_conflicting_restore_without_leaving_the_workspace_locked(): void
     {
         $workspace = $this->workspace();

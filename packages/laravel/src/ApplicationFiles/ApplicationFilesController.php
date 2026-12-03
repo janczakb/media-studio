@@ -81,11 +81,18 @@ final class ApplicationFilesController
     private function detailResponse(Request $request, string $entry, ApplicationCatalog $catalog, ?string $filter = null): JsonResponse
     {
         $mounts = $this->mounts($request, $filter);
-        $row = $this->query($mounts)->where('public_id', $entry)->first();
+        $row = $this->query($mounts, 'entry')
+            ->leftJoin('fms_application_entries as parent', fn ($join) => $join
+                ->on('parent.tenant_scope', '=', 'entry.tenant_scope')
+                ->on('parent.source_key', '=', 'entry.source_key')
+                ->on('parent.source_revision', '=', 'entry.source_revision')
+                ->on('parent.identity', '=', 'entry.parent_key')
+                ->where('parent.kind', 'folder'))
+            ->where('entry.public_id', $entry)
+            ->first(['entry.*', 'parent.public_id as parent_public_id', 'parent.name as parent_name']);
         abort_if($row === null || $this->visible($catalog, $mounts, Principal::fromUser($request->user()), [$row]) === [], 404);
-        $parent = $this->query($mounts)->where('source_key', $row->source_key)->where('identity', $row->parent_key)->where('kind', 'folder')->first();
 
-        return $this->json([...$this->cards([$row], $mounts, $this->canDownload($request))[0], 'parentId' => $parent?->public_id, 'parentName' => $parent?->name]);
+        return $this->json([...$this->cards([$row], $mounts, $this->canDownload($request))[0], 'parentId' => $row->parent_public_id, 'parentName' => $row->parent_name]);
     }
 
     public function neighbors(Request $request, string $entry, ApplicationCatalog $catalog): JsonResponse
@@ -191,18 +198,23 @@ final class ApplicationFilesController
         return $mounts;
     }
 
-    private function query(array $mounts): Builder
+    private function query(array $mounts, ?string $alias = null): Builder
     {
-        $query = DB::table('fms_application_entries')->useWritePdo();
+        $table = $alias === null ? 'fms_application_entries' : 'fms_application_entries as '.$alias;
+        $columnPrefix = $alias === null ? '' : $alias.'.';
+        $query = DB::table($table)->useWritePdo();
         if ($mounts === []) {
             return $query->whereRaw('1 = 0');
         }
 
-        return $query->where('tenant_scope', reset($mounts)->tenantScope())->where(function (Builder $allowed) use ($mounts): void {
-            foreach ($mounts as $source) {
-                $allowed->orWhere(fn (Builder $scope) => $scope->where('source_key', $source->key)->where('source_revision', $source->revision()));
-            }
-        });
+        return $query->where($columnPrefix.'tenant_scope', reset($mounts)->tenantScope())
+            ->where(function (Builder $allowed) use ($mounts, $columnPrefix): void {
+                foreach ($mounts as $source) {
+                    $allowed->orWhere(fn (Builder $scope) => $scope
+                        ->where($columnPrefix.'source_key', $source->key)
+                        ->where($columnPrefix.'source_revision', $source->revision()));
+                }
+            });
     }
 
     private function cursor(Request $request, array $mounts, array $view): ScopedCursor

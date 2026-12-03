@@ -34,17 +34,17 @@ final class DiskSourceAccess
 
     public function original(object $workspace, Principal $principal, object $entry): void
     {
-        abort_unless($this->filterVisible($workspace, $principal, [$entry]) !== [], 404);
-        $mapping = DB::table('fms_disk_sources')->where('workspace_id', $workspace->id)->where('entry_id', $entry->id)->first();
-        abort_if($mapping === null, 404);
+        // A mutable path cannot serve a historical version. Read the mapping and live version together.
+        $mapping = DB::table('fms_disk_sources as source')->join('fms_entries as entry', 'entry.id', '=', 'source.entry_id')
+            ->where('source.workspace_id', $workspace->id)->where('entry.workspace_id', $workspace->id)
+            ->where('source.entry_id', $entry->id)->where('entry.source_kind', 'disk')->whereNull('source.missing_at')
+            ->first(['source.mount_key', 'source.mount_revision', 'source.object_key', 'source.modified_at', 'entry.current_version_id']);
+        abort_if($mapping === null || $mapping->current_version_id !== $entry->current_version_id, 404);
         $mount = DiskMount::find($mapping->mount_key);
-        abort_if($mount === null, 404);
+        abort_unless($mount !== null && $mapping->mount_revision === $mount->revision() && $mount->allows($workspace, $principal), 404);
         abort_unless($mount->config['disk'] === $entry->disk && $mount->path($entry->object_key) === $mapping->object_key, 404);
         $disk = Storage::disk($entry->disk);
-        // Historical mutable disk paths must never masquerade as immutable versions.
-        $current = DB::table('fms_entries')->where('id', $entry->id)->value('current_version_id');
-        abort_unless($current === $entry->current_version_id, 404);
-        $metadata = DiskObjectMetadata::read($disk, $entry->object_key);
+        $metadata = DiskObjectMetadata::read($disk, $entry->object_key, includeMime: false);
         abort_unless($metadata['size'] === (int) $entry->size_bytes && $metadata['modified'] === (int) $mapping->modified_at, 404);
     }
 }

@@ -59,7 +59,7 @@ Studio registers `media-studio:trash:maintain` every minute when `trash.schedule
 php artisan media-studio:trash:maintain
 ```
 
-`trash.tree_batch_size` controls discovery work per step (default 200, bounded 10–500). The browser actively advances its operation; closing the browser leaves durable progress for maintenance or explicit resumption. To disable automatic scheduling and use your own schedule, set `trash.schedule=false`.
+`trash.tree_batch_size` sets the work budget per preparation step (default 200, bounded 10–500). Studio checkpoints discovery and validation progress between steps. The browser actively advances its operation; closing the browser leaves durable progress for maintenance or explicit resumption. To disable automatic scheduling and use your own schedule, set `trash.schedule=false`.
 
 Studio checks the current workspace and owner, original version, and attached usages before deleting managed storage objects. A file can no longer be restored once cleanup is queued. Once any member of a trash group starts permanent cleanup, the whole group becomes non-restorable, preventing partially restored folders. If cleanup stops partway, its progress is saved and the worker can finish the remaining objects. The retention job leaves Spatie and other provider-owned objects under their provider's control. Superseded native conversions continue to follow the retention policy selected when they were replaced.
 

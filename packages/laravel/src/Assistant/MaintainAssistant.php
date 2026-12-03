@@ -23,9 +23,11 @@ final class MaintainAssistant extends Command
         foreach ($titles as $title) {
             DB::table('fms_ai_conversations')->where('id', $title->id)->where('title', $title->title)->update(['search_title' => mb_strtolower($title->title, 'UTF-8')]);
         }
-        $runs = DB::table('fms_ai_runs')->whereIn('state', ['queued', 'running'])->where('updated_at', '<', now()->subMinutes(10))->orderBy('updated_at')->limit(100)->pluck('id');
+        $staleBefore = now()->subMinutes(10);
+        $runs = DB::table('fms_ai_runs')->whereIn('state', ['queued', 'running'])->where('updated_at', '<', $staleBefore)
+            ->orderBy('updated_at')->orderBy('id')->limit(100)->pluck('id');
         foreach ($runs as $id) {
-            RunAssistant::finish($id, 'failed', 'The response timed out. Please try again.');
+            RunAssistant::finish($id, 'failed', 'The response timed out. Please try again.', $staleBefore);
         }
         // Finished transcripts and operation receipts remain durable. Replay fragments expire.
         $ids = DB::table('fms_ai_events as e')->join('fms_ai_runs as r', 'r.id', '=', 'e.run_id')->where('e.created_at', '<', now()->subDay())->whereNotIn('r.state', ['queued', 'running'])->orderBy('e.id')->limit(1000)->pluck('e.id');

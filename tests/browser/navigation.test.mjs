@@ -49,6 +49,8 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
     if(fixtures.librarySearch){workspaces[0].permissions={'members.view':true};}
     if(fixtures.workspaceIdentity){for(const w of workspaces)w.workspaceType='team';}
     if(fixtures.workspaceSettings){for(const w of workspaces){w.role='owner';w.permissions={'workspaces.manage':true};}}
+    if(fixtures.portalColor)Object.assign(workspaces[0],{portal:{name:'Client brand',intro:null,accent:'#2551ba'},folderTemplates:[{id:'client-campaign',label:'Client campaign'}]});
+    if(fixtures.assetRights)Object.assign(workspaces[0],{permissions:{'rights.manage':true},hourCycle:fixtures.hourCycle});
     const requests = [], neighborRequests = [], transferRequests = [], workspaceRequests = [], contentRequests = [], statusRequests = [], starRequests = [], visits = [], bulkRequests = [];
     const items = Array.from({length:fixtures.files??0},(_,index)=>{
       const id=String(index).padStart(3,'0');
@@ -87,6 +89,7 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
         async retireWorkspace(id,input){window.workspaceRetirementInput={id,...input};workspaceOperation={id:'retirement-one',workspace:id,mode:input.mode,target:input.target??null,state:'queued',phase:'entries',processed:0,error:null};return workspaceOperation;},
         async workspaceOperation(){return workspaceOperation;},
       }:{}),
+      ...(fixtures.portalColor?{async applyFolderTemplate(){}}:{}),
       ...(fixtures.assistant?{
         async aiInfo(){return {mcp:{installed:false,enabled:false,canUse:false,endpoint:null,authentication:'bearer',tools:[]},features:{},assistant:{enabled:fixtures.assistant!=='disabled',models:[{id:'fast',label:fixtures.longModel?'An extremely long configured model name for a narrow panel':'Fast model',usageWeight:1}]}};},
         assistant:{
@@ -184,6 +187,10 @@ async function preview(width = 1440, options = {}, fixtures = {}) {
         }
         return details;
       },
+      ...(fixtures.assetRights?{
+        async assetRights(){window.rightsLoads=(window.rightsLoads??0)+1;return {license:null,expiresAt:'2026-12-01T15:20:35Z',legalHold:false,revision:1};},
+        async updateAssetRights(_workspace,id,value){window.rightsUpdate=value;library.find(item=>item.id===id).revision++;return {...value,revision:2};},
+      }:{}),
       ...(fixtures.drawing ? {async update(_workspace, id, payload) {
         const entry = library.find(item => item.id === id);
         if (!entry || payload.revision !== entry.revision) throw new Error('Stale drawing');
@@ -340,8 +347,8 @@ test('HeroUI dialog accepts typing/submission and dark/custom branding is instan
     await page.getByRole('textbox',{name:'Workspace name',exact:true}).fill('Product launch');
     await page.getByRole('button',{name:'Continue',exact:true}).click();
     await page.getByRole('button',{name:'Continue',exact:true}).click();
+    await page.getByRole('button',{name:'Continue',exact:true}).click();
     await page.getByRole('button',{name:'Create workspace',exact:true}).click();
-    await page.getByRole('button',{name:'Open workspace',exact:true}).click();
     await expect(page.getByRole('dialog',{name:'Create workspace',exact:true})).toHaveCount(0);
     await page.getByRole('button',{name:'Account menu',exact:true}).click();
     await expect(page.getByRole('menuitem',{name:'Product launch',exact:true}).getByLabel('Selected',{exact:true})).toBeVisible();
@@ -413,11 +420,15 @@ test('thumbnail opens immediately, neighbors prefetch in scope, and the read-onl
 test('preview swipes horizontally and fades/scales the complete surface during downward dismissal', async () => {
   const {page,errors}=await preview(1440,{}, {files:12});
   try {
+    await page.route('**/original/*', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#abc"/></svg>',
+    }));
     await page.getByRole('button',{name:'Preview: Photo 002.svg',exact:true}).click();
     await expect(page.getByRole('dialog',{name:'Photo 002.svg'})).toBeVisible();
     await expect.poll(()=>page.evaluate(()=>window.neighborRequests.length)).toBe(2);
     assert.equal(await page.locator('.fms-preview-pages').evaluate(el=>Math.round(el.getBoundingClientRect().width)),await page.locator('.fms-preview-stage').evaluate(el=>Math.round(el.getBoundingClientRect().width)));
-    await expect(page.locator('.fms-preview-header')).toHaveCSS('border-bottom-width','0px');
+    await expect(page.locator('.fms-preview-header')).toHaveCSS('border-bottom-width','1px');
     await expect(page.locator('.fms-preview-surface')).toHaveCSS('color-scheme','light');
     await expect(page.locator('[data-preview-active="true"] .fms-preview-visual')).toHaveCSS('border-radius','0px');
     assert.equal(await page.locator('.fms-preview-surface').evaluate(el=>getComputedStyle(el,'::after').backgroundColor),'rgb(255, 255, 255)');
@@ -440,7 +451,7 @@ test('preview swipes horizontally and fades/scales the complete surface during d
     const drag=page.locator('[data-preview-active="true"] .fms-preview-drag');
     let box=await drag.boundingBox();
     let x=box.x+box.width/2,y=box.y+box.height/2;
-    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-160,y,{steps:14});
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-240,y,{steps:14});
     await expect(page.locator('.fms-preview-neighbor img').first()).toBeVisible();
     await page.mouse.up();
     await expect(page.getByRole('dialog',{name:'Photo 003.svg'})).toBeVisible();
@@ -1274,6 +1285,37 @@ test('file comments support team mentions, resolving and confirmed deletion', as
   } finally {await page.close();}
 });
 
+for(const hourCycle of [12,24])test(`asset rights are at the bottom of File information and respect the ${hourCycle}-hour clock`,async()=>{
+  const {page,errors}=await preview(1440,{theme:hourCycle===24?'dark':'light'}, {files:1,assetRights:true,hourCycle});
+  try{
+    await page.getByRole('button',{name:'Preview: Photo 000.svg',exact:true}).click();
+    const inspector=page.getByRole('region',{name:'File information',exact:true});
+    const trigger=inspector.getByRole('button',{name:'Asset rights',exact:true});
+    await expect(trigger).toHaveAttribute('aria-expanded','false');
+    assert.equal(await trigger.evaluate(button=>button.closest('.fms-asset-rights')===button.closest('.fms-asset-rights').parentElement.lastElementChild),true);
+    assert.equal(await page.evaluate(()=>window.rightsLoads),undefined);
+    await trigger.click();
+    const group=inspector.locator('.fms-asset-rights');
+    const save=group.getByRole('button',{name:'Save changes',exact:true});
+    await expect(save).toBeDisabled();
+    await expect(group.getByRole('spinbutton',{name:/AM\/PM/})).toHaveCount(hourCycle===12?1:0);
+    const choose=group.getByRole('button',{name:'Choose date Access expires',exact:true});
+    await choose.click();
+    await expect(page.getByRole('grid',{name:/December 2026/})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(choose).toHaveAttribute('aria-expanded','false');
+    await group.getByRole('textbox',{name:'License or usage terms'}).fill('Editorial use only');
+    await group.getByText('Protect from deletion',{exact:true}).click();
+    await expect(group.getByRole('switch',{name:'Protect from deletion'})).toBeChecked();
+    await save.click();
+    await expect(group.getByRole('status')).toHaveText('Asset rights saved.');
+    assert.deepEqual(await page.evaluate(()=>window.rightsUpdate),{
+      license:'Editorial use only',expiresAt:'2026-12-01T15:20:35Z',legalHold:true,revision:1,
+    });
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
 test('file information shortens irregular aspect ratios and preserves exact dimensions',async()=>{
   const cases=[
     {width:2695,height:1404,ratio:'≈ 1.92:1'},
@@ -1446,7 +1488,8 @@ test('dragging rejects self drops and Escape cancels without opening a preview',
     await expect(page.locator('.fms-move-ghost')).toHaveCount(0);
     assert.equal(await page.evaluate(()=>window.bulkRequests.length),0);
     await expect(page.locator('.fms-preview-surface')).toHaveCount(0);
-    await page.getByRole('button',{name:'Campaign',exact:true}).click();
+    await page.getByRole('button',{name:'Account menu',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Campaign',exact:true}).click();
     await expect(page.locator('[data-move-entry]')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
@@ -1476,7 +1519,7 @@ test('file dragging scrolls the virtual viewport near its edge', async()=>{
   const {page,errors}=await preview(1440,{}, {files:120,organize:true});
   try {
     await beginFileMove(page,'000');
-    const viewport=page.locator('.fms-scroll');
+    const viewport=page.locator('main.is-library-scroll');
     const box=await viewport.boundingBox();
     await page.mouse.move(box.x+box.width-10,box.y+box.height-5,{steps:8});
     await expect.poll(()=>viewport.evaluate(element=>element.scrollTop)).toBeGreaterThan(100);
@@ -1913,7 +1956,9 @@ test('compact account appearance follows the system and settings overlay a docke
   await page.getByRole('tab',{name:'System',exact:true}).click();await page.emulateMedia({colorScheme:'dark'});await expect(page.locator('.fms-root')).toHaveClass(/dark/);
   await page.emulateMedia({colorScheme:'light'});await expect(page.locator('.fms-root')).toHaveClass(/light/);
   await page.keyboard.press('Escape');
-  const search=await page.locator('.fms-header-search [data-slot="search-field-group"]').evaluate(el=>el.offsetHeight),avatar=await page.locator('.fms-account-trigger').evaluate(el=>el.offsetHeight);assert.equal(search,avatar);
+  const trail=await page.locator('.fms-header-trail').boundingBox(),avatar=await page.locator('.fms-account-trigger').boundingBox();
+  assert.ok(trail.x+trail.width<=avatar.x);
+  assert.ok(Math.abs(trail.y+trail.height/2-avatar.y-avatar.height/2)<2);
   await page.getByRole('navigation',{name:'Main navigation',exact:true}).getByRole('button',{name:'AI chats',exact:true}).click();await page.getByRole('button',{name:'New AI Chat',exact:true}).click();
   await page.locator('.fms-rail').getByRole('button',{name:'Settings',exact:true}).click();
   const overlay=page.locator('.fms-settings-backdrop');await expect(overlay).toBeVisible();
@@ -1941,6 +1986,39 @@ test('native directory supplies primary color and viewer without a React profile
  }finally{await page.close();}
 });
 
+
+test('workspace portal updates the same accent through HEX and the HeroUI palette',async()=>{
+ const {page,errors}=await preview(390,{}, {workspaceSettings:true,portalColor:true});
+ try{
+  await page.getByRole('button',{name:'Account menu',exact:true}).click();
+  await page.getByRole('menuitem',{name:'Workspaces · Settings',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Workspace settings',exact:true});
+  const controls=[
+   ...['Workspace ID','Workspace name','Brand name'].map(name=>dialog.getByRole('textbox',{name,exact:true})),
+   ...['.color-input-group','.fms-workspace-accent-trigger','.fms-workspace-template [data-slot=select-trigger]'].map(selector=>dialog.locator(selector)),
+  ];
+  for(const control of controls) await expect(control).toHaveCSS('height','36px');
+  assert.ok((await dialog.getByRole('textbox',{name:'Welcome message',exact:true}).boundingBox()).height>36);
+  const hex=dialog.getByRole('textbox',{name:'Accent color',exact:true});
+  await hex.fill('#a13557');
+  await hex.press('Tab');
+  await expect(hex).toHaveValue(/^#a13557$/i);
+  const pick=dialog.getByRole('button',{name:'Choose accent color',exact:true});
+  await pick.click();
+  const palette=page.locator('.fms-workspace-accent-popover');
+  await expect(palette).toBeVisible();
+  await palette.getByRole('slider',{name:'Hue'}).press('ArrowRight');
+  await expect(hex).not.toHaveValue(/^#a13557$/i);
+  await page.keyboard.press('Escape');
+  await expect(palette).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button',{name:'Use the default accent color'}).click();
+  await expect(hex).toHaveValue('');
+  await dialog.getByRole('button',{name:'Save changes'}).click();
+  await expect.poll(()=>page.evaluate(()=>window.savedWorkspaceIdentity?.portal?.accent)).toBe(null);
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+});
 
 test('workspace settings copies its public ID and supports manual copy when denied',async()=>{
  const {page,errors}=await preview(390,{}, {workspaceSettings:true});

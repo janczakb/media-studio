@@ -49,3 +49,10 @@ that can handle a session must see the same staging files.
 At 5 MiB per part, a 2 GiB file needs 410 parts. That fits the 1,000-part limit in the example. Check both limits together when you change the maximum file size. The proxy, Laravel and the staging volume must tolerate the configured part size and expected concurrency.
 
 To verify resumption, start a large upload, allow several parts to finish, then pause and resume it in the same browser tab. The network panel should show a status request followed by PUTs for the remaining parts. Check that a workspace with a lower limit rejects a new session above that limit. [Upload recovery](/upload-recovery)
+
+### Completed sessions
+
+Studio removes staged chunks and part records after a successful upload. A completed
+session still reports its accepted part indexes and the published file when the client
+checks status or repeats completion. Studio checks a supplied chunk checksum before
+accepting that chunk into staging.

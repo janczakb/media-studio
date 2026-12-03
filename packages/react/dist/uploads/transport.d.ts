@@ -5,6 +5,7 @@ export declare class TransferHttpError extends Error {
 }
 export declare function createUploadTransport(options: {
     baseUrl: string;
+    scope?: 'workspace' | 'share';
     csrfToken?: () => string;
     credentials?: RequestCredentials;
 }): TransferTransport;

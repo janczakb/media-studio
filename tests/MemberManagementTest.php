@@ -78,6 +78,18 @@ final class MemberManagementTest extends TestCase
         Mail::assertNothingSent();
     }
 
+    public function test_candidate_search_treats_wildcards_and_escape_characters_literally(): void
+    {
+        $workspace = $this->workspace();
+        foreach (['Ops%_!', 'OpsXX!', 'Ops%XX'] as $index => $name) {
+            MemberManagementUser::query()->create(['name' => $name, 'email' => "ops{$index}@example.test"]);
+        }
+        foreach (['member-candidates', 'workspace-creation-candidates'] as $route) {
+            $this->getJson($this->url($workspace, $route).'?search='.rawurlencode('Ops%_!'))
+                ->assertOk()->assertJsonCount(1, 'items')->assertJsonPath('items.0.name', 'Ops%_!');
+        }
+    }
+
     public function test_scoped_candidate_can_be_added_changed_and_removed_without_global_role_mutations(): void
     {
         $workspace = $this->workspace();
@@ -185,6 +197,8 @@ final class MemberManagementTest extends TestCase
             $token = $match[1];
         });
         $this->postJson($this->url($workspace, 'invitations'), ['email' => 'ada@example.test', 'role' => 'viewer'])->assertCreated();
+        $this->app['auth']->forgetGuards();
+        $this->postJson('/media-studio/api/v1/invitations/'.$token)->assertUnauthorized();
         $user = MemberManagementUser::query()->create(['name' => 'Ada', 'email' => 'ada@example.test']);
         $this->actingAs($user);
         $this->postJson('/media-studio/api/v1/invitations/'.$token)->assertForbidden();

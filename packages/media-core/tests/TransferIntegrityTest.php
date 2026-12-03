@@ -43,4 +43,31 @@ final class TransferIntegrityTest extends TestCase
             }
         }
     }
+    public function test_reassembly_rejects_an_oversized_part_and_removes_the_partial_output(): void
+    {
+        $root = sys_get_temp_dir().'/fms-parts-'.bin2hex(random_bytes(8));
+        $session = '01M6VBG4D44PH5CXW68SYX0MWT';
+        $store = new LocalPartStore($root);
+        $input = tmpfile();
+        try {
+            fwrite($input, 'original');
+            rewind($input);
+            $accepted = $store->write($session, 0, $input, 8);
+            file_put_contents($store->directory($session).'/0.part', 'unexpected bytes', FILE_APPEND);
+            try {
+                $store->assemble($session, [(object) ['part_index' => 0, 'size_bytes' => 8, 'sha256' => $accepted['sha256']]]);
+                self::fail('A changed part length was accepted.');
+            } catch (\RuntimeException $error) {
+                self::assertSame('Staged part failed its integrity check.', $error->getMessage());
+            }
+            self::assertSame([], glob($store->directory($session).'/assembled-*'));
+        } finally {
+            fclose($input);
+            $store->clear($session);
+            if (is_dir($root)) {
+                rmdir($root);
+            }
+        }
+    }
+
 }

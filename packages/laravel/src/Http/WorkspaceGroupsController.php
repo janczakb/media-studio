@@ -21,13 +21,14 @@ final class WorkspaceGroupsController
     public function index(Request $request, string $workspace, WorkspaceAccess $access): JsonResponse
     {
         [$w] = $this->resolve($request, $workspace, $access);
-        $groups = $this->groups($w)->orderBy('normalized_name')->get();
-        $counts = DB::table('fms_workspace_group_members')->whereIn('group_id', $groups->pluck('id'))
-            ->groupBy('group_id')->selectRaw('group_id, COUNT(*) as total')->pluck('total', 'group_id');
+        $memberCount = DB::table('fms_workspace_group_members')
+            ->whereColumn('group_id', 'fms_workspace_groups.id')->selectRaw('COUNT(*)');
+        $groups = $this->groups($w)->select('fms_workspace_groups.*')->selectSub($memberCount, 'members_count')
+            ->orderBy('normalized_name')->get();
 
         return response()->json(['items' => $groups->map(fn (object $group): array => [
             'id' => $group->public_id, 'name' => $group->name, 'role' => $group->role, 'revision' => (int) $group->revision,
-            'membersCount' => (int) ($counts[$group->id] ?? 0),
+            'membersCount' => (int) $group->members_count,
         ])->all()])->header('Cache-Control', 'private, no-store');
     }
 
@@ -98,8 +99,11 @@ final class WorkspaceGroupsController
                 $this->groups($w)->where('id', $rowId)->update([...$values, 'revision' => (int) $current->revision + 1]);
             }
             $links = DB::table('fms_workspace_group_members')->where('group_id', $rowId);
-            $previous = (clone $links)->pluck('principal_key')->all();
-            $links->whereNotIn('principal_key', array_keys($members))->delete();
+            $previous = $current === null ? [] : $links->pluck('principal_key')->all();
+            $removed = array_diff($previous, array_keys($members));
+            if ($removed !== []) {
+                $links->whereIn('principal_key', $removed)->delete();
+            }
             $added = array_diff_key($members, array_fill_keys($previous, true));
             if ($added !== []) {
                 DB::table('fms_workspace_group_members')->insert(array_map(fn (Principal $member): array => [
@@ -107,7 +111,7 @@ final class WorkspaceGroupsController
                 ], array_values($added)));
             }
             app(GovernanceAudit::class)->record($w, $actor, 'group.saved', 'group', $publicId, [
-                'oldRole' => $current?->role, 'role' => $data['role'], 'added' => count($added), 'removed' => count(array_diff($previous, array_keys($members))),
+                'oldRole' => $current?->role, 'role' => $data['role'], 'added' => count($added), 'removed' => count($removed),
             ]);
 
             return $publicId;

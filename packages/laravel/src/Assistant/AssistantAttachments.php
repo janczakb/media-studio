@@ -30,15 +30,19 @@ final class AssistantAttachments
         $mime = $file->getMimeType();
         $bytes = $file->getSize();
         abort_unless(in_array($mime, ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/plain', 'text/csv', 'application/json'], true), 422, 'Upload a PDF, image, TXT, Markdown, CSV or JSON file.');
-        abort_if($file->getSize() > 8 * 1024 * 1024, 422, 'Attachments are limited to 8 MB each.');
+        abort_if($bytes > 8 * 1024 * 1024, 422, 'Attachments are limited to 8 MB each.');
         $id = (string) Str::ulid();
         $name = Str::limit(basename(str_replace('\\', '/', $file->getClientOriginalName())), 180);
         abort_if(preg_match('/[\p{C}]/u', $name), 422, 'Unsupported filename.');
-        DB::transaction(function () use ($scope, $principal, $file, $id, $name, $mime): void {
+        DB::transaction(function () use ($scope, $principal, $bytes, $id, $name, $mime): void {
             DB::table('fms_workspaces')->where('id', $scope->id)->lockForUpdate()->first();
-            $pending = DB::table('fms_ai_attachments')->where('workspace_id', $scope->id)->where('principal_key', $principal->key())->whereNull('run_id')->where('expires_at', '>', now());
-            abort_if((clone $pending)->count() >= 10 || (clone $pending)->sum('bytes') + $file->getSize() > 24 * 1024 * 1024, 429, 'Too many pending attachments. Send your current files first.');
-            DB::table('fms_ai_attachments')->insert(['id' => $id, 'workspace_id' => $scope->id, 'principal_key' => $principal->key(), 'state' => 'staging', 'name' => $name, 'mime' => $mime, 'bytes' => $file->getSize(), 'expires_at' => now()->addDay(), 'created_at' => now(), 'updated_at' => now()]);
+            $attachments = DB::table('fms_ai_attachments')->where('workspace_id', $scope->id)->where('principal_key', $principal->key())
+                ->whereNull('run_id')->where('expires_at', '>', now())->select('bytes')->limit(10);
+            $pending = DB::query()->fromSub($attachments, 'pending_attachments')
+                ->selectRaw('COUNT(*) AS total, COALESCE(SUM(bytes), 0) AS reserved_bytes')->first();
+            abort_if((int) $pending->total >= 10 || (int) $pending->reserved_bytes + $bytes > 24 * 1024 * 1024, 429,
+                'Too many pending attachments. Send your current files first.');
+            DB::table('fms_ai_attachments')->insert(['id' => $id, 'workspace_id' => $scope->id, 'principal_key' => $principal->key(), 'state' => 'staging', 'name' => $name, 'mime' => $mime, 'bytes' => $bytes, 'expires_at' => now()->addDay(), 'created_at' => now(), 'updated_at' => now()]);
         });
         $directory = $this->directory();
         try {

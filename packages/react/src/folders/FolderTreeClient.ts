@@ -1,5 +1,7 @@
-import type { Entry, EntryPage, StudioTransport } from '../contracts';
+import type { BrowseQuery, Entry, EntryPage, StudioTransport } from '../contracts';
 export type FolderSummary = Pick<Entry, 'id' | 'name' | 'hasChildFolders' | 'readOnly'>;
+type FolderPageResponse = Omit<EntryPage,'items'> & {items:(FolderSummary & Pick<Entry,'kind'>)[]};
+type BrowseFolders = (workspace:string, query:BrowseQuery, cursor:string|null, signal:AbortSignal)=>Promise<FolderPageResponse>;
 type FolderPage = {
     key: number;
     cursor: string | null;
@@ -70,7 +72,7 @@ export class FolderTreeClient {
     private cachedPages: number;
     private concurrency: number;
     readonly scopeRoot: string | undefined;
-    constructor(readonly workspace: string, private browse: StudioTransport['browse'], options: FolderTreeOptions = {}) {
+    constructor(readonly workspace: string, private browse: BrowseFolders, options: FolderTreeOptions = {}) {
         this.scopeRoot = options.scopeRoot;
         if (this.scopeRoot) this.root = {id:this.scopeRoot,name:''};
         const bounded = (value: number | undefined, fallback: number, minimum: number, maximum: number) => Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.floor(value!))) : fallback;
@@ -358,7 +360,7 @@ export class FolderTreeClient {
             this.publish();
         }
     }
-    private validate(result: EntryPage, cursor: string | null) {
+    private validate(result: FolderPageResponse, cursor: string | null) {
         if (result.items.length > this.pageSize || result.items.some(folder => folder.kind !== 'folder') || cursor !== null && (result.nextCursor === cursor || result.previousCursor === cursor))
             throw new Error('Invalid folder cursor page.');
     }

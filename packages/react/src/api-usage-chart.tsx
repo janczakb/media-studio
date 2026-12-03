@@ -40,7 +40,10 @@ function ShareChartCursor({active, label, onActiveDay}: {active: boolean; label:
   return null;
 }
 
-function ShareChart({points, locale, label, durationLabel, mode, onActiveDay}: ShareChartOptions) {
+function ShareChart({points, locale, label, durationLabel, mode, onActiveDay, width, height}: ShareChartOptions & {
+  width: number;
+  height: number;
+}) {
   const [activeDay, setActiveDay] = useState<string | null>(null);
   const reportActiveDay = useCallback((day: string | null) => {
     setActiveDay(day);
@@ -52,8 +55,8 @@ function ShareChart({points, locale, label, durationLabel, mode, onActiveDay}: S
   const visits = 'var(--fms-share-series)';
   const duration = 'var(--fms-share-duration)';
   const Chart = mode === 'combo' ? ComposedChart : AreaChart;
-  return <ResponsiveContainer width="100%" height="100%" minWidth={0} debounce={80}>
-    <Chart data={points} margin={{top:12,right:12,bottom:0,left:0}} accessibilityLayer aria-label={mode === 'combo' ? label + ' / ' + durationLabel : label}>
+  return <Chart width={width} height={height} data={points} margin={{top:12,right:12,bottom:0,left:0}}
+      accessibilityLayer aria-label={mode === 'combo' ? label + ' / ' + durationLabel : label}>
       <defs><linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stopColor={visits} stopOpacity={.35}/>
         <stop offset="100%" stopColor={visits} stopOpacity={.025}/>
@@ -76,12 +79,24 @@ function ShareChart({points, locale, label, durationLabel, mode, onActiveDay}: S
           strokeWidth={2} dot={false} activeDot={{r:4,fill:duration,stroke:'var(--fms-share-panel)',strokeWidth:2}} isAnimationActive={false}/>
       </> : <Area yAxisId="visits" type="monotone" dataKey="visits" name={label} stroke={visits} fill={`url(#${gradient})`}
         strokeWidth={2} dot={false} activeDot={{r:4,fill:visits,stroke:'var(--fms-share-panel)',strokeWidth:2}} isAnimationActive={false}/>}
-    </Chart>
-  </ResponsiveContainer>;
+    </Chart>;
 }
 
 export function mountShareChart(element:HTMLElement, options:ShareChartOptions) {
   const root = createRoot(element);
-  root.render(<ShareChart {...options}/>);
-  return {destroy(){queueMicrotask(()=>root.unmount());}};
+  let width = 0;
+  let height = 0;
+  const render = () => {
+    // Layout dimensions stay constant while the enclosing modal animates its scale.
+    const nextWidth = element.clientWidth;
+    const nextHeight = element.clientHeight;
+    if (!nextWidth || !nextHeight || (width === nextWidth && height === nextHeight)) return;
+    width = nextWidth;
+    height = nextHeight;
+    root.render(<ShareChart {...options} width={width} height={height}/>);
+  };
+  const observer = new ResizeObserver(render);
+  observer.observe(element);
+  render();
+  return {destroy(){observer.disconnect();queueMicrotask(()=>root.unmount());}};
 }

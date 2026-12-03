@@ -42,6 +42,11 @@ export function StudioSettings({shortcuts,autoTimezone,timezone,onTimezone,brows
   };
   const [selectPortal, setSelectPortal] = useState<HTMLDivElement | null>(null);
   const [section, setSection] = useState<'general' | 'appearance' | 'uploads' | 'processing' | 'sources' | 'notifications' | 'shortcuts'>('general');
+  const [workspaceSettingsRequested, setWorkspaceSettingsRequested] = useState(false);
+  const openSection = (next: typeof section) => {
+    if (next === 'uploads' || next === 'processing') setWorkspaceSettingsRequested(true);
+    setSection(next);
+  };
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
   const [extensions, setExtensions] = useState<string[]>([]);
   const [chunks, setChunks] = useState(false);
@@ -63,7 +68,7 @@ export function StudioSettings({shortcuts,autoTimezone,timezone,onTimezone,brows
   };
 
   useEffect(() => {
-    if (!canLoad || !workspace || !transport.settings) return;
+    if (!workspaceSettingsRequested || !canLoad || !workspace || !transport.settings) return;
     const controller = new AbortController();
     request.current?.abort();
     setSaving(false);
@@ -75,7 +80,7 @@ export function StudioSettings({shortcuts,autoTimezone,timezone,onTimezone,brows
       if (!controller.signal.aborted) setError(errorText(reason));
     });
     return () => controller.abort();
-  }, [workspace, transport, attempt, canLoad]);
+  }, [workspace, transport, attempt, canLoad, workspaceSettingsRequested]);
   useEffect(() => () => request.current?.abort(), [workspace]);
 
   const canEdit = Boolean(settings?.canManage && transport.updateSettings);
@@ -128,7 +133,7 @@ export function StudioSettings({shortcuts,autoTimezone,timezone,onTimezone,brows
         {sections.map(item => <div className="fms-settings-nav-item" key={item.id}>
           {item.group && <div className="fms-settings-nav-group">{item.group}</div>}
           <Button variant="ghost" size="sm" aria-current={current.id === item.id ? 'page' : false}
-          isDisabled={saving} onPress={() => setSection(item.id)}><Icon icon={item.icon} size={18}/><span>{item.label}</span></Button></div>)}
+          isDisabled={saving} onPress={() => openSection(item.id)}><Icon icon={item.icon} size={18}/><span>{item.label}</span></Button></div>)}
       </nav>
       <section className="fms-settings-content">
         <header className="fms-settings-header">

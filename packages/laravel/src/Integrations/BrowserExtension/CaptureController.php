@@ -20,7 +20,7 @@ final class CaptureController
     public function connection(Request $request): JsonResponse
     {
         $token = $request->attributes->get('fms.extension-token');
-        $w = app(ExtensionTokens::class)->workspace($token);
+        $w = $request->attributes->get('fms.extension-workspace');
 
         return response()->json(['device' => $token->id, 'workspace' => ['id' => $w->public_id, 'name' => $w->name], 'expiresAt' => $token->expires_at, 'destination' => ['disk' => $w->disk], 'capabilities' => ['workspaces' => (bool) config('media-studio.workspaces.enabled', true), 'upload' => true, 'folders' => app(StudioPermissions::class)->allows($request->user(), 'folders.create', $w), 'notes' => app(StudioPermissions::class)->allows($request->user(), 'notes.create', $w)]]);
     }
@@ -81,8 +81,8 @@ final class CaptureController
             $ordinary = DB::table('fms_upload_receipts')->where('workspace_id', $w->id)->where('entry_id', $e->id)
                 ->where('state', 'accepted')->where('key_hash', hash('sha256', 'extension:'.$token->id.':'.$d['key']))->exists();
             $chunk = DB::table('fms_upload_sessions')->where('workspace_id', $w->id)->where('entry_id', $e->id)->where('state', 'completed')
-                ->where('principal_key', $principal->key())->where('client_scope', hash('sha256', 'extension:'.$token->id))->where('key_hash', hash('sha256', $d['key']))->exists();
-            abort_unless($ordinary || $chunk, 403, 'This browser did not upload this file.');
+                ->where('principal_key', $principal->key())->where('client_scope', hash('sha256', 'extension:'.$token->id))->where('key_hash', hash('sha256', $d['key']));
+            abort_unless($ordinary || $chunk->exists(), 403, 'This browser did not upload this file.');
             $metadata = json_decode($e->metadata ?? '{}', true, 32, JSON_THROW_ON_ERROR);
             $capture = ['sourceUrl' => $d['sourceUrl'], 'description' => $d['description'] ?? ''];
             if (isset($metadata['capture'])) {

@@ -1,12 +1,13 @@
 import {useStudioLocalization} from '../../workspace-i18n';
 import {useStudioTimeZone} from '../layout/TimePreferences';
 import {Button, Calendar, DateField, DatePicker, Input, InputGroup, Label, Modal, Spinner, Switch, TextField} from '@heroui/react';
-import {ArrowLeft01Icon, ArrowRight01Icon, Calendar03Icon, Copy01Icon, Link01Icon, LinkSquare02Icon, RefreshIcon, ChartHistogramIcon, Search01Icon, Download01Icon, FolderDownloadIcon, Upload01Icon, LockPasswordIcon, Clock01Icon, ViewIcon, ViewOffIcon, XIcon} from '@hugeicons/core-free-icons';
+import {ArrowDown01Icon, ArrowLeft01Icon, ArrowRight01Icon, Calendar03Icon, Copy01Icon, Link01Icon, LinkSquare02Icon, RefreshIcon, ChartHistogramIcon, Search01Icon, Download01Icon, FolderDownloadIcon, Message01Icon, Upload01Icon, LockPasswordIcon, Clock01Icon, ViewIcon, ViewOffIcon, XIcon} from '@hugeicons/core-free-icons';
 import {parseDate, parseAbsolute, toZoned, toCalendarDate, today, getLocalTimeZone} from '@internationalized/date';
 import {useEffect, useId, useRef, useState} from 'react';
 import type {Entry} from '../../contracts';
 import type {ManagementTransport, ShareCreated, ShareRecord, ShareVisibility, SharePermission} from '../../management-contracts';
 import {Icon, errorText} from '../../ui';
+import {MAX_SHARE_UPLOAD_MIB, UploadExtensionsPicker, UploadSizeStepper} from './ShareUploadFields';
 import {ConfirmDialog, useManagementMessages, type ManagementLocale} from './shared';
 
 export type ShareDialogProps={workspace:string;entries?:readonly (Pick<Entry,'id'|'name'|'kind'|'readOnly'>&Partial<Pick<Entry,'versionId'|'mediaType'>>)[];contentUrl?:(version:string)=>string;record?:ShareRecord;guestUploads?:boolean;transport:ManagementTransport;portal:HTMLElement;locale?:ManagementLocale;onClose:()=>void;onCreated?:(value:ShareCreated)=>void;onUpdated?:(value:ShareRecord)=>void;visibility?:ShareVisibility;linkPermission?:SharePermission;actor?:{name:string;owner:boolean}};
@@ -22,7 +23,27 @@ export function ShareLinkEditor({workspace,entries=[],record,guestUploads=false,
   const published=(record?.visibility??visibility)==='publish';
   const [allowDownload,setAllowDownload]=useState(record?.allowDownload??false);
   const [allowArchive,setAllowArchive]=useState(record?.allowArchive??false);
+  const fixedCommentPermission=linkPermission==='edit'||current?.recipientPermission==='review'||current?.recipientPermission==='edit';
+  const [allowComments,setAllowComments]=useState((record?.recipientPermission??linkPermission)==='comment');
   const [allowUpload,setAllowUpload]=useState(record?.allowUpload??false);
+  const [uploadFolders,setUploadFolders]=useState(record?.uploadPolicy?.allowFolders??true);
+  const [uploadMax,setUploadMax]=useState<number|null>(record?.uploadPolicy?.maxFileMiB??null);
+  const [extensions,setExtensions]=useState<string[]>(record?.uploadPolicy?.extensions??[]);
+  const [catalog,setCatalog]=useState<{workspace:string;extensions:string[]|null;categories?:Readonly<Record<string,string>>}|null>(null);
+  const catalogForWorkspace=catalog?.workspace===workspace?catalog:null;
+  const availableExtensions=catalogForWorkspace?.extensions;
+  useEffect(()=>{
+    if(!guestUploads||!allowUpload||!transport.shareUploadOptions)return;
+    const controller=new AbortController();
+    void transport.shareUploadOptions(workspace,controller.signal).then(result=>{
+      if(!controller.signal.aborted)setCatalog({workspace,...result});
+    }).catch(()=>{
+      if(!controller.signal.aborted)setCatalog({workspace,extensions:null});
+    });
+    return ()=>controller.abort();
+  },[guestUploads,allowUpload,workspace,transport]);
+  const validUploadPolicy=!allowUpload||((uploadMax===null||Number.isSafeInteger(uploadMax)&&uploadMax>=1&&uploadMax<=MAX_SHARE_UPLOAD_MIB)
+    &&extensions.length<=512&&(!availableExtensions||extensions.every(extension=>availableExtensions.includes(extension))));
   const [protectedLink,setProtectedLink]=useState(record?.passwordProtected??false);
   const [password,setPassword]=useState('');
   const [passwordVisible,setPasswordVisible]=useState(false);
@@ -42,7 +63,7 @@ export function ShareLinkEditor({workspace,entries=[],record,guestUploads=false,
   useEffect(()=>()=>operation.current?.abort(),[workspace]);
   const validPassword=!protectedLink||(current?.passwordProtected&&!password)||(password.length>=8&&password.length<=128);
   const validDate=Boolean(!expires||(current?.expiresAt&&!expiryChanged)||(date&&date>=today(zone).toString()));
-  const valid=title.trim().length>0&&title.trim().length<=160&&validPassword&&validDate&&(Boolean(current)||entries.length>0&&entries.length<=120);
+  const valid=title.trim().length>0&&title.trim().length<=160&&validPassword&&validDate&&validUploadPolicy&&(Boolean(current)||entries.length>0&&entries.length<=120);
   const mutate=async(action:'save'|'rotate'|'revoke'|'unpublish')=>{
     if(operation.current||busy||action==='save'&&!valid)return;
     const controller=new AbortController();operation.current=controller;setBusy(true);setError('');
@@ -57,12 +78,12 @@ export function ShareLinkEditor({workspace,entries=[],record,guestUploads=false,
       } else {
         const deadline=expires&&date?toZoned(parseDate(date),zone).set({hour:23,minute:59,second:59,millisecond:999}).toDate():null;
         const expiresAt=deadline?.toISOString()??null;
-        const input={title:title.trim(),...(transport.shareAnalytics?{collectAnalytics}:{}),...(published?{allowIndexing:allowIndexing&&!protectedLink,allowCopy:allowDownload&&allowCopy}:{}),allowDownload,allowArchive:allowDownload&&allowArchive,...(guestUploads?{allowUpload}:{}),
+        const input={title:title.trim(),...(transport.shareAnalytics?{collectAnalytics}:{}),...(published?{allowIndexing:allowIndexing&&!protectedLink,allowCopy:allowDownload&&allowCopy}:{}),allowDownload,allowArchive:allowDownload&&allowArchive,...(guestUploads?{allowUpload,...(allowUpload?{uploadPolicy:{allowFolders:uploadFolders,maxFileMiB:uploadMax,extensions:extensions.length?extensions:null}}:{})}:{}),
           ...(!protectedLink?{password:null}:password?{password}:{})};
         if(current&&transport.updateShare) {
-          result=await transport.updateShare(workspace,current.id,{...input,revision:current.revision,...(expiryChanged?{expiresAt}:{})},controller.signal);
+          result=await transport.updateShare(workspace,current.id,{...input,...(!published&&!fixedCommentPermission?{recipientPermission:allowComments?'comment':current.recipientPermission==='view'?'view':null}:{}),revision:current.revision,...(expiryChanged?{expiresAt}:{})},controller.signal);
         } else if(!current&&transport.createShare) {
-          result=await transport.createShare(workspace,{...input,...(published?{visibility}:linkPermission?{recipientPermission:linkPermission}:{}),expiresAt,entryIds:entries.map(entry=>entry.id)},controller.signal);
+          result=await transport.createShare(workspace,{...input,...(published?{visibility}:allowComments?{recipientPermission:'comment'}:linkPermission?{recipientPermission:linkPermission}:{}),expiresAt,entryIds:entries.map(entry=>entry.id)},controller.signal);
         }
         else return;
       }
@@ -94,7 +115,15 @@ export function ShareLinkEditor({workspace,entries=[],record,guestUploads=false,
             <Switch isSelected={allowDownload} onChange={setAllowDownload} isDisabled={!canSave||busy}><Switch.Content className="fms-share-option"><Icon icon={Download01Icon} size={20} strokeWidth={1.7}/><Label>{t.downloadPermission}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>
             {published&&<Switch isSelected={allowDownload&&allowCopy} onChange={setAllowCopy} isDisabled={!canSave||busy||!allowDownload}><Switch.Content className="fms-share-option"><Icon icon={Copy01Icon} size={20} strokeWidth={1.7}/><Label>{t.allowCopy}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>}
             {allowDownload&&<Switch isSelected={allowArchive} onChange={setAllowArchive} isDisabled={!canSave||busy}><Switch.Content className="fms-share-option"><Icon icon={FolderDownloadIcon} size={20} strokeWidth={1.7}/><Label>{t.archivePermission}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>}
+            {!published&&!fixedCommentPermission&&<Switch isSelected={allowComments} onChange={setAllowComments} isDisabled={!canSave||busy}><Switch.Content className="fms-share-option"><Icon icon={Message01Icon} size={20} strokeWidth={1.7}/><Label>{t.allowFileComments}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>}
             {guestUploads&&(current?.kind==='folder'||(!current&&entries.length===1&&entries[0]?.kind==='folder'&&!entries[0]?.readOnly))&&<Switch isSelected={allowUpload} onChange={setAllowUpload} isDisabled={!canSave||busy}><Switch.Content className="fms-share-option"><Icon icon={Upload01Icon} size={20} strokeWidth={1.7}/><Label>{t.uploadPermission}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>}
+            {guestUploads&&allowUpload&&<details className="fms-share-upload-policy">
+              <summary><span>{t.uploadAdvanced}</span><Icon icon={ArrowDown01Icon} size={16}/></summary>
+              <UploadSizeStepper value={uploadMax} onChange={setUploadMax} disabled={!canSave||busy}/>
+              <UploadExtensionsPicker extensions={availableExtensions??[]} categories={catalogForWorkspace?.categories} value={extensions} onChange={setExtensions}
+                disabled={!canSave||busy||!availableExtensions} unavailable={!transport.shareUploadOptions||availableExtensions===null} portal={selectPortal??portal}/>
+              <Switch isSelected={uploadFolders} onChange={setUploadFolders} isDisabled={!canSave||busy}><Switch.Content className="fms-share-option"><Label>{t.uploadAllowFolders}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>
+            </details>}
             <Switch isSelected={protectedLink} onChange={value=>{setProtectedLink(value);if(!value)setPasswordVisible(false);}} isDisabled={!canSave||busy}><Switch.Content className="fms-share-option"><Icon icon={LockPasswordIcon} size={20} strokeWidth={1.7}/><Label>{t.passwordPermission}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>
             {protectedLink&&<TextField isDisabled={!canSave||busy} isInvalid={!validPassword}><Label>{t.password}</Label><InputGroup variant="secondary" fullWidth className="fms-share-password"><InputGroup.Input type={passwordVisible?'text':'password'} autoComplete="new-password" value={password} minLength={8} maxLength={128} {...(current?.passwordProtected?{placeholder:'••••••••'}:{})} onChange={event=>setPassword(event.target.value)}/><InputGroup.Suffix><Button type="button" isIconOnly size="sm" variant="ghost" isDisabled={!canSave||busy} aria-label={passwordVisible?(localeMessages.shareHidePassword):(localeMessages.shareShowPassword)} aria-pressed={passwordVisible} onPress={()=>setPasswordVisible(value=>!value)}><Icon icon={passwordVisible?ViewOffIcon:ViewIcon} size={18}/></Button></InputGroup.Suffix></InputGroup><p className="fms-management-muted">{t.passwordHint}</p></TextField>}
             <Switch isSelected={expires} onChange={value=>{setExpires(value);setExpiryChanged(true);}} isDisabled={!canSave||busy}><Switch.Content className="fms-share-option"><Icon icon={Clock01Icon} size={20} strokeWidth={1.7}/><Label>{t.expiryPermission}</Label><Switch.Control><Switch.Thumb/></Switch.Control></Switch.Content></Switch>

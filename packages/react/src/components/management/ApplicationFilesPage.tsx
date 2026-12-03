@@ -1,7 +1,7 @@
 import {Breadcrumbs, Button, Spinner, Select, ListBox, Label} from '@heroui/react';
 import {useEffect, useMemo, useState, type ReactNode} from 'react';
 import type {BrowseQuery, Entry, StudioTransport} from '../../contracts';
-import {applicationLibraryTransport, type ApplicationFilesTransport, type ApplicationSource, type LibraryScope} from '../../application-files';
+import {applicationLibraryTransport, type ApplicationFilesTransport, type LibraryScope} from '../../application-files';
 import {errorText} from '../../ui';
 import {useStudioLocalization} from '../../workspace-i18n';
 
@@ -10,34 +10,28 @@ export type ApplicationLibraryProps = {
   onNavigate: (entry: Entry) => void; toolSlot: HTMLDivElement | null; titleCountSlot: HTMLSpanElement | null;
 };
 
-export function ApplicationFilesPage({transport, portal, locale, sourceId, folderId, search, onNavigate, renderLibrary}: {
-  transport: ApplicationFilesTransport; portal:HTMLDivElement; locale:string; sourceId: string | null; folderId: string | null;
+export function ApplicationFilesPage({transport, catalog, sourceError, onRetrySources, portal, locale, sourceId, folderId, search, onNavigate, renderLibrary}: {
+  transport: ApplicationFilesTransport; catalog: Awaited<ReturnType<ApplicationFilesTransport['sources']>> | null;
+  sourceError: string; onRetrySources: () => void; portal:HTMLDivElement; locale:string; sourceId: string | null; folderId: string | null;
   search: string; onNavigate: (source: string | null, folder: string | null) => void;
   renderLibrary: (props: ApplicationLibraryProps) => ReactNode;
 }) {
   const {messages:t}=useStudioLocalization();
-  const [catalog, setCatalog] = useState<{items:ApplicationSource[];canDownload:boolean}|null>(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [trail, setTrail] = useState<{id:string;name:string}[]>([]);
   const [tools, setTools] = useState<HTMLDivElement|null>(null);
   const [count, setCount] = useState<HTMLSpanElement|null>(null);
-  const source = catalog?.items.find(item => item.id === sourceId);
+  const source = catalog?.enabled ? catalog.items.find(item => item.id === sourceId) : undefined;
   useEffect(() => {
-    const controller = new AbortController();
-    setError(''); setCatalog(null);
-    void transport.sources(controller.signal).then(value => {if (!controller.signal.aborted) setCatalog({items:value.enabled?value.items:[],canDownload:value.canDownload});})
-      .catch(reason => {if (!controller.signal.aborted) setError(errorText(reason));});
-    return () => controller.abort();
-  }, [transport, attempt]);
-  useEffect(() => {
-    if (!folderId) {if(trail.length)setTrail([]);return;}
-    if (!catalog || trail.at(-1)?.id === folderId) return;
+    if (!folderId) {setError('');if(trail.length)setTrail([]);return;}
+    if (!catalog?.enabled || trail.at(-1)?.id === folderId) return;
+    setError('');
     const controller = new AbortController();
     void transport.details(sourceId??'',folderId,controller.signal).then(folder => {if(!controller.signal.aborted)setTrail([{id:folder.id,name:folder.name}]);})
       .catch(reason => {if(!controller.signal.aborted)setError(errorText(reason));});
     return () => controller.abort();
-  }, [transport, catalog, sourceId, folderId, trail]);
+  }, [transport, catalog, sourceId, folderId, trail, attempt]);
   const adapter = useMemo(() => applicationLibraryTransport(transport,sourceId),[transport,sourceId]);
   const scope = useMemo<LibraryScope>(() => ({kind:'application',id:'application',name:t.applicationFiles,role:'viewer',commentsEnabled:false,
     permissions:{write:false,'files.download':catalog?.canDownload===true,'files.trash':false,'uploads.create':false,'shares.manage':false,'files.update':false,'comments.view':false}}),[t.applicationFiles,catalog?.canDownload]);
@@ -59,7 +53,7 @@ export function ApplicationFilesPage({transport, portal, locale, sourceId, folde
         </Select>
       </div><div className="fms-toolbar-view" ref={setTools}/></div>
     </div>
-    {error?<div className="fms-centered" role="alert"><p>{error}</p><Button size="sm" onPress={()=>setAttempt(value=>value+1)}>{t.retry}</Button></div>:catalog===null?<div className="fms-centered"><Spinner aria-label={t.loading}/></div>:sourceId&&!source?<div className="fms-centered"><p>{sourceId?t.applicationSourceUnavailable:t.applicationFilesEmpty}</p></div>:adapter&&scope&&renderLibrary({scope,transport:adapter,query,toolSlot:tools,titleCountSlot:count,
+    {sourceError||error?<div className="fms-centered" role="alert"><p>{sourceError||error}</p><Button size="sm" onPress={sourceError?onRetrySources:()=>setAttempt(value=>value+1)}>{t.retry}</Button></div>:catalog===null?<div className="fms-centered"><Spinner aria-label={t.loading}/></div>:(!catalog.enabled||sourceId&&!source)?<div className="fms-centered"><p>{sourceId?t.applicationSourceUnavailable:t.applicationFilesEmpty}</p></div>:adapter&&scope&&renderLibrary({scope,transport:adapter,query,toolSlot:tools,titleCountSlot:count,
       onNavigate:entry=>{setTrail(current=>[...current,{id:entry.id,name:entry.name}]);onNavigate(sourceId,entry.id);}})}
   </>;
 }

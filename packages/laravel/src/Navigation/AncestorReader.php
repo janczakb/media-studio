@@ -25,6 +25,24 @@ final class AncestorReader
         ) SELECT * FROM trail ORDER BY distance", [$workspace, $start, $workspace, $limit - 1]);
     }
 
+    /** @param non-empty-list<int> $starts @return list<object> */
+    public function activeFolders(int $workspace, array $starts, int $depth): array
+    {
+        $table = DB::connection()->getQueryGrammar()->wrapTable('fms_entries');
+        $placeholders = implode(', ', array_fill(0, count($starts), '?'));
+
+        return DB::select("WITH RECURSIVE directories AS (
+            SELECT id, public_id, parent_id, name, source_kind, 1 AS distance
+            FROM {$table} WHERE workspace_id = ? AND id IN ({$placeholders})
+                AND kind = 'folder' AND trashed_at IS NULL
+            UNION ALL
+            SELECT n.id, n.public_id, n.parent_id, n.name, n.source_kind, d.distance + 1
+            FROM {$table} n INNER JOIN directories d ON n.id = d.parent_id
+            WHERE n.workspace_id = ? AND d.distance < ? AND n.kind = 'folder' AND n.trashed_at IS NULL
+        ) SELECT DISTINCT id, public_id, parent_id, name, source_kind FROM directories",
+            [$workspace, ...$starts, $workspace, $depth]);
+    }
+
     /** Complete verification in bounded SQL batches. Exhaustion always fails closed. */
     public function assertDestination(int $workspace, array $moving, ?int $parent): void
     {

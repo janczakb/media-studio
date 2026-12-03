@@ -27,7 +27,7 @@ final class ExtractContentJob implements ShouldQueue
         }
         try {
             $current = DB::table('fms_entries')->where('public_id', $this->entry)->where('current_version_id', $this->version)->whereNull('trashed_at')->exists();
-            $state = $current ? $extract->run(new Principal($this->actorType, $this->actorId), $this->workspace, $this->entry, $this->tenantType === null ? null : new TenantIdentity($this->tenantType, $this->tenantId)) : 'obsolete';
+            $state = $current ? $extract->run(new Principal($this->actorType, $this->actorId), $this->workspace, $this->entry, $this->tenantType === null ? null : new TenantIdentity($this->tenantType, $this->tenantId), $this->version) : 'obsolete';
             DB::table('fms_content_jobs')->where('version_id', $this->version)->update(['state' => $state, 'updated_at' => now()]);
         } catch (\Throwable) {
             $this->failed();

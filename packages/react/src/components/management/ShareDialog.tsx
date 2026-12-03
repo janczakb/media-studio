@@ -5,6 +5,7 @@ import type {SharePage,SharePermission,ShareRecord,ShareVisibility} from '../../
 import {Icon,errorText} from '../../ui';
 import {ShareLinkEditor,type ShareDialogProps} from './ShareLinkEditor';
 import {ShareAnalyticsView} from './ShareAnalyticsView';
+import {DateTimePicker} from './DateTimePicker';
 import {ConfirmDialog,CursorFooter,DateText,useManagementMessages,useCursorPage} from './shared';
 
 export function ShareDialog(props:ShareDialogProps) {
@@ -36,7 +37,7 @@ function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,loca
   const [confirm,setConfirm]=useState<{record:ShareRecord;action:'delete'|'disable'}|null>(null);
   const [emails,setEmails]=useState('');
   const [permission,setPermission]=useState<SharePermission|'review'>('view');
-  const [reviewDeadline,setReviewDeadline]=useState('');
+  const [reviewDeadline,setReviewDeadline]=useState<string|null>(null);
   const [comparison,setComparison]=useState<string|null>(null);
   const workingVersion=entries.length===1&&entries[0]?.mediaType==='image'?entries[0].versionId:null;
   const [error,setError]=useState('');
@@ -54,7 +55,7 @@ function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,loca
   const permissions=[{id:'view',label:t.canView},{id:'comment',label:t.canComment},{id:'edit',label:t.canEdit}] as const;
   const inviteOptions=page.data?.clientReviews&&entries.length===1&&entries[0]?.kind==='file'&&!entries[0].readOnly
     ? [...permissions,{id:'review',label:t.requestReview} as const] : permissions;
-  const reviewDeadlineTime=Date.parse(reviewDeadline);
+  const reviewDeadlineTime=reviewDeadline?Date.parse(reviewDeadline):NaN;
   const canInvite=!busy&&recipients.length>0&&recipients.length<=10
     && (permission!=='review'||(inviteOptions.some(option=>option.id==='review')&&reviewDeadlineTime>Date.now()));
   const reviewLabels={pending:t.reviewPending,approved:t.reviewApproved,changes_requested:t.reviewChangesRequested};
@@ -147,7 +148,7 @@ function ShareHub({workspace,entries=[],guestUploads=false,transport,portal,loca
             }}>
               <TextField className="fms-share-email" aria-label={t.inviteEmails} value={emails} onChange={setEmails}><Input variant="secondary" placeholder={t.inviteEmails}/></TextField>
               <ShareSelect label={t.access} value={permission} options={inviteOptions} onChange={setPermission} portal={overlay} disabled={busy}/>
-              {permission==='review'&&<TextField value={reviewDeadline} onChange={setReviewDeadline}><Label>{t.reviewDeadline}</Label><Input type="datetime-local" variant="secondary" required/></TextField>}
+              {permission==='review'&&<DateTimePicker label={t.reviewDeadline} value={reviewDeadline} onChange={setReviewDeadline} portal={overlay} disabled={busy} required/>}
               <Button type="submit" isDisabled={!canInvite}>{permission==='review'?t.requestReview:t.invite}</Button>
             </form>}
             <div className="fms-share-anyone"><span className="fms-share-globe"><Icon icon={Globe02Icon} size={18}/></span><span>{t.anyoneWithLink}</span>

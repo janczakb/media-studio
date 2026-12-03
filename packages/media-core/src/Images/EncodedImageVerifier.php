@@ -11,9 +11,17 @@ final class EncodedImageVerifier
     /** Validate actual bytes before publication, never trust an extension or encoder return value. */
     public function verify(mixed $stream, string $mime, array $dimensions): void
     {
+        if ($this->dimensions($stream, $mime) !== ['width' => $dimensions['width'], 'height' => $dimensions['height']]) {
+            throw new RuntimeException('encoded_image_invalid');
+        }
+    }
+
+    /** @param resource $stream @return array{width:int,height:int} */
+    public function dimensions(mixed $stream, string $mime): array
+    {
         $path = stream_get_meta_data($stream)['uri'];
         $info = @getimagesize($path);
-        if ($info === false || ($info['mime'] ?? null) !== $mime || $info[0] !== $dimensions['width'] || $info[1] !== $dimensions['height']) {
+        if ($info === false || ($info['mime'] ?? null) !== $mime || $info[0] < 1 || $info[1] < 1) {
             throw new RuntimeException('encoded_image_invalid');
         }
         if ($mime === 'image/avif') {
@@ -32,5 +40,7 @@ final class EncodedImageVerifier
             }
         }
         rewind($stream);
+
+        return ['width' => $info[0], 'height' => $info[1]];
     }
 }

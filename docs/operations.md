@@ -24,6 +24,34 @@ The check exits with status 1 and lists any unapplied core migrations. Keep
 optional feature migrations in the deployment process for the features you use.
 The check reads Laravel's migration history and does not modify the database.
 
+The upload reservation migration (`index_upload_reservations`) builds indexes on
+the existing upload session table. Apply it before switching worker and web
+traffic to the new code. If content extraction is installed, also apply the
+`index_pending_content_jobs` migration from `media-studio-search-migrations`.
+On large installations, measure the index-build duration on a copy of the
+database before scheduling the upgrade.
+
+The `index_administration_file_timeline` migration indexes the file activity
+timestamp and ID. Apply it before enabling the updated Administration activity
+view on an existing installation. Estimate index-build duration on a copy if
+your file activity table is large.
+
+If the Assistant is installed, apply `index_assistant_attachment_admission`
+from `media-studio-assistant-migrations`. It indexes active attachment reservations
+and attachment lookup for a message run.
+
+### Roll back on a copy first
+
+Test a rollback against your application's published migration files and a copy
+of its database. Rolling back a migration can remove the Studio data stored by
+that migration. Keep a restorable backup before changing the schema.
+
+For MySQL installations that already published `shared_archive_jobs`, compare
+its `down()` method with the current package before rolling back that migration.
+The corrected method drops the `share_id` foreign key before dropping the
+`fms_shared_archive_jobs` index. Keep the published filename and apply the
+method correction to the application's copy if needed.
+
 ## Run only the workers you configure
 
 Use Laravel's normal scheduler and queue worker service. Route each optional worker to its configured connection and queue. Keep the timeout and retry settings consistent with the longest supported job in that queue.

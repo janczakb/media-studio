@@ -60,7 +60,10 @@ final class GdImageRenderer
             imageflip($image, in_array($orientation, [2, 5], true) ? IMG_FLIP_HORIZONTAL : IMG_FLIP_VERTICAL);
         }
         $angle = match ($orientation) {
-            3, 4 => 180, 5, 6 => -90, 7, 8 => 90, default => 0,
+            3, 4 => 180,
+            6 => -90,
+            5, 7, 8 => 90,
+            default => 0,
         };
         if ($angle === 0) {
             return $image;
@@ -96,28 +99,32 @@ final class GdImageRenderer
         $sourceWidth = imagesx($image);
         $sourceHeight = imagesy($image);
         [$width, $height, $targetX, $targetY, $cropX, $cropY, $drawWidth, $drawHeight, $cropWidth, $cropHeight] = ImageGeometry::forPreset($sourceWidth, $sourceHeight, $preset);
-        $this->memoryBudget($sourceWidth * $sourceHeight * 12 + $width * $height * 8);
-        $scaled = imagecreatetruecolor($width, $height);
-        if (! $scaled instanceof GdImage) {
-            throw new RuntimeException('encoding_failed');
+        $opaque = $recipe['fit'] === 'pad';
+        $unchanged = ! $opaque && imageistruecolor($image) && $cropWidth === $sourceWidth && $cropHeight === $sourceHeight
+            && $width === $sourceWidth && $height === $sourceHeight;
+        $this->memoryBudget($sourceWidth * $sourceHeight * 12 + ($unchanged ? 0 : $width * $height * 8));
+        if ($unchanged) {
+            $scaled = $image;
+        } else {
+            $scaled = imagecreatetruecolor($width, $height);
+            if (! $scaled instanceof GdImage) {
+                throw new RuntimeException('encoding_failed');
+            }
+            imagealphablending($scaled, false);
+            if ($opaque) {
+                $background = hexdec(substr($recipe['background'], 1));
+                imagefill($scaled, 0, 0, imagecolorallocate($scaled,
+                    ($background >> 16) & 255, ($background >> 8) & 255, $background & 255));
+                imagealphablending($scaled, true);
+            }
+            if (! imagecopyresampled($scaled, $image, $targetX, $targetY, $cropX, $cropY,
+                $drawWidth, $drawHeight, $cropWidth, $cropHeight)) {
+                throw new RuntimeException('encoding_failed');
+            }
         }
-        imagealphablending($scaled, false);
-        imagesavealpha($scaled, true);
-        $opaque = $recipe['fit'] === 'pad' || $recipe['format'] === 'jpeg';
-        $background = hexdec(substr($recipe['background'], 1));
-        imagefill($scaled, 0, 0, imagecolorallocatealpha($scaled,
-            ($background >> 16) & 255, ($background >> 8) & 255, $background & 255, $opaque ? 0 : 127));
-        if ($opaque) {
-            imagealphablending($scaled, true);
-        }
-        if (! imagecopyresampled($scaled, $image, $targetX, $targetY, $cropX, $cropY,
-            $drawWidth, $drawHeight, $cropWidth, $cropHeight)) {
-            throw new RuntimeException('encoding_failed');
-        }
+        imagesavealpha($scaled, ! $opaque);
         $quality = $recipe['quality'];
         $encoded = match ($recipe['format']) {
-            'jpeg' => imagejpeg($scaled, $output, $quality),
-            'png' => imagepng($scaled, $output, min(9, (int) round((100 - $quality) * 9 / 100))),
             'webp' => function_exists('imagewebp') ? imagewebp($scaled, $output, $quality) : false,
             'avif' => function_exists('imageavif') ? imageavif($scaled, $output, $quality, 9 - ($recipe['avif_effort'] ?? 6)) : false,
         };

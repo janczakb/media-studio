@@ -105,8 +105,10 @@ final class WorkspaceMembersController
         $query = $directory->query($request, $w);
         $column = config('media-studio.members.search_attribute', 'name');
         abort_unless(is_string($column) && preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*\z/', $column), 422);
-        $search = addcslashes(trim($data['search']), '%_\\');
-        $users = $query->where($column, 'like', $search.'%')->orderBy($query->getModel()->getKeyName())->limit(15)->get();
+        $name = $query->getQuery()->getGrammar()->wrap($query->getModel()->qualifyColumn($column));
+        $search = strtr($data['search'], ['!' => '!!', '%' => '!%', '_' => '!_']);
+        $users = $query->whereRaw("{$name} LIKE ? ESCAPE '!'", [$search.'%'])
+            ->orderBy($query->getModel()->getQualifiedKeyName())->limit(15)->get();
         $resolver = app(config('media-studio.member_profiles.resolver', AttributeMemberProfileResolver::class));
 
         return response()->json(['items' => $users->map(fn ($user) => ['id' => (string) $user->getAuthIdentifier(), 'type' => Principal::fromUser($user)->type, ...$resolver->resolve($user)])->all()])->header('Cache-Control', 'private, no-store');

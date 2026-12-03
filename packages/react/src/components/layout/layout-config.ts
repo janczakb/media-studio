@@ -2,7 +2,7 @@ import type {ReactNode} from 'react';
 import type {Workspace} from '../../contracts';
 import type {StudioView} from '../../studio-location';
 
-export type StudioNavigationItem = 'library' | 'workspaces' | 'members' | 'shares' | 'notifications' | 'ai' | 'integrations';
+export type StudioNavigationItem = 'library' | 'workspaces' | 'members' | 'shares' | 'notifications' | 'ai' | 'integrations' | 'administration';
 export interface StudioPanelContext {
   view: StudioView;
   workspace: Workspace | null;
@@ -35,7 +35,7 @@ export interface StudioLayoutOptions {
 
 export function resolveViewLayout(view: StudioView, options?: StudioLayoutOptions, picker = false) {
   const configured = options?.views?.[view];
-  const defaultPanel = ['ai', 'integrations', 'shares', 'notifications', 'members'].includes(view) ? false : 'library';
+  const defaultPanel = ['ai', 'integrations', 'shares', 'notifications', 'members', 'administration'].includes(view) ? false : 'library';
   const width = configured?.panelWidth ?? options?.panelWidth ?? 248;
   return {
     panel: picker ? (options?.picker === 'folders' || options?.picker === 'workspaces' ? 'library' as const : false as const) : configured?.panel ?? defaultPanel,

@@ -15,6 +15,7 @@ before(async () => {
   const html = `<!doctype html><html><body style="margin:0"><div id="studio" style="height:100vh"></div>
 <script type="module">
 import {mountMediaStudio} from '/studio.js';
+window.detailCalls = [];
 const workspace = {id:'brand', name:'Brand library', role:'owner'};
 const base = {updatedAt:'2026-11-07T00:00:00Z',createdAt:'2026-11-07T00:00:00Z',revision:1,trashedAt:null,metadata:{}};
 const files = [
@@ -25,7 +26,7 @@ const files = [
 const transport = {
  async workspaces(){return {items:[workspace],canCreate:false};},
  async browse(_,query){return {items:files.filter(file=>query.view==='photos'?file.kind==='file':file.parentId===query.parent),hasMore:false,nextCursor:null,previousCursor:null,canWrite:false};},
- async details(_,id){const item=files.find(file=>file.id===id);if(!item)throw new Error('Missing');return item;},
+ async details(_,id){window.detailCalls.push(id);const item=files.find(file=>file.id===id);if(!item)throw new Error('Missing');return item;},
  async neighbors(){return {items:[],hasMore:false};},
  async createFolder(){throw new Error('unused');},async upload(){throw new Error('unused');},
  contentUrl(){return '/filament.svg';}
@@ -57,9 +58,12 @@ test('nested folder and fullscreen file survive reload and preserve host query s
     await expect(page.locator('.fms-breadcrumbs')).toContainText('Drafts');
     await page.getByRole('button', {name:'Preview: Cover.svg',exact:true}).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('fmsFile')).toBe('cover');
+    await expect(page.getByRole('dialog',{name:'Cover.svg',exact:true})).toBeVisible();
+    assert.equal(await page.evaluate(()=>window.detailCalls.filter(id=>id==='cover').length),1);
     await page.reload();
     const preview = page.getByRole('dialog', {name:'Cover.svg',exact:true});
     await expect(preview).toBeVisible();
+    assert.equal(await page.evaluate(()=>window.detailCalls.filter(id=>id==='cover').length),1);
     assert.equal(new URL(page.url()).searchParams.get('campaign'), 'spring');
     await preview.getByRole('button', {name:'Close',exact:true}).click();
     await expect(preview).toHaveCount(0);

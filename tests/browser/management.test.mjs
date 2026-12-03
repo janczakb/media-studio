@@ -47,8 +47,30 @@ async function open(width=1440,options={}) {
     const query = Object.fromEntries(url.searchParams);
     requests.push({path,method,body,query,csrf:request.headers()['x-csrf-token']});
     const respond = (json, status=200) => route.fulfill({json,status});
-    const workspace = {id:'one',name:'Campaign workspace',role:'owner'};
-    if(path==='/workspaces') return respond({items:[workspace],canCreate:false});
+    const workspace = {id:'one',name:'Campaign workspace',role:'owner',hourCycle:options.hourCycle??null};
+    if(path==='/workspaces') return respond({items:[workspace],canCreate:false,canAdminister:options.administration===true});
+    if(options.administration&&path==='/administration/capabilities') return respond({canViewActivity:true,canViewSecurity:true,canRetryRenditions:true,canCheckStorage:true});
+    if(options.administration&&path==='/administration/overview'&&options.overviewUnavailable) return respond({message:'Snapshot unavailable'},503);
+    if(options.administration&&path==='/administration/reports/storage') return respond({originals:500,versions:20,trash:0,renditions:80,resumable:0,
+      checks:[{workspaceId:'one',workspaceName:workspace.name,disk:'local',updatedAt:now,phase:'complete',checked:12,missing:1,unableToVerify:0,orphanCandidates:null,listedBytes:null}]});
+    if(options.administration&&path==='/administration/reports/health') return respond({
+      missingMigrations:[],schedulerHeartbeat:now,queueDriver:'database',oldestQueuedAt:null,expiredLeases:0,
+      probes:{checkedAt:new Date(Date.parse(now)-900000).toISOString(),queue:'reachable',storage:'reachable',search:'disabled',scanner:'disabled',cache:'reachable'},
+    });
+    if(options.administration&&path==='/administration/access') return respond(pageOf([
+      {id:'share-1',label:'Private review',workspaceId:'one',ownerId:'owner',lastUsedAt:null,usageMeasured:false,expiresAt:null,scopes:['read']},
+    ]));
+    if(options.administration&&path==='/administration/overview') return respond({
+      generatedAt:now,workspaces:4,tenants:2,files:120,managedBytes:1024,activeLinks:3,fileEvents24h:2,
+      guestUploads24h:1,canViewActivity:true,jobs:{queued:2,processing:1,failed:1},
+      configuration:{search:true,quarantine:true,activity:true},
+    });
+    if(options.administration&&path==='/administration/trends') return respond([{day:'2026-11-07',uploads:2,managedBytes:1024,failedRenditions:1}]);
+    if(options.administration&&path==='/administration/workspaces') return respond(pageOf([{...workspace,kind:'team',tenantType:'client',tenantId:'demo-tenant',occurredAt:now}]));
+    if(options.administration&&path==='/administration/jobs') return respond(pageOf([{id:'job-1',preset:'thumb',state:query.state,occurredAt:now,entryName:'Campaign.png',workspaceName:workspace.name}]));
+    if(options.administration&&path==='/administration/activity') return respond(pageOf([{
+      id:'event-1',workspaceId:'one',operation:'member.added',actorId:'operator-1',actorType:'user',occurredAt:now,
+    }]));
     if(path==='/workspaces/one') return respond(workspace);
     if(path.endsWith('/entries')) return respond({...pageOf([asset]),canWrite:true});
     if(path.endsWith('/shares')) {
@@ -124,6 +146,42 @@ async function open(width=1440,options={}) {
 }
 const nav = (page,label) => page.locator(label==='Shares'||label==='Notifications'?'.fms-rail':'.fms-context-nav').getByRole('button',{name:label,exact:true}).click();
 
+test('installation administration exposes stats, jobs and workspace-filtered user activity only to operators',async()=>{
+  const {page,errors,requests}=await open(1440,{administration:true});
+  const denied=await open();
+  try {
+    await expect(denied.page.getByRole('button',{name:'Administration',exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'Administration',exact:true}).click();
+    await expect(page.getByText('Files in library',{exact:true})).toBeVisible();
+    await page.getByRole('tab',{name:'Processing & jobs',exact:true}).click();
+    await expect(page.getByRole('rowheader',{name:'thumb Campaign.png'})).toBeVisible();
+    await page.getByRole('tab',{name:'Workspaces & tenants',exact:true}).click();
+    await page.getByRole('button',{name:'User activity · Campaign workspace'}).click();
+    await expect(page.getByText('operator-1',{exact:true})).toBeVisible();
+    assert.equal(requests.find(request=>request.path==='/administration/activity').query.workspaceId,'one');
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();await denied.page.close();}
+});
+
+test('administration remains usable when the summary fails and distinguishes stale or unmeasured signals',async()=>{
+  const {page,errors}=await open(390,{administration:true,overviewUnavailable:true});
+  try {
+    await page.getByRole('button',{name:'Administration',exact:true}).click();
+    await expect(page.getByText('Snapshot unavailable')).toBeVisible();
+    await page.getByRole('tab',{name:'System health',exact:true}).click();
+    await expect(page.getByText('Stale',{exact:true}).first()).toBeVisible();
+    await page.getByRole('tab',{name:'Storage',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Queue integrity check',exact:true})).toBeVisible();
+    await page.getByRole('tab',{name:'Security & access',exact:true}).click();
+    await expect(page.getByText('Not measured',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Private review',exact:true}).press('Enter');
+    await expect(page.getByRole('dialog',{name:'Private review'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog',{name:'Private review'})).toHaveCount(0);
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+});
+
 for(const width of [1440,390]) test(`Shares and Notifications hide the sidebar at ${width}px and Library restores it`,async()=>{
   const {page,errors}=await open(width);
   try {
@@ -149,8 +207,8 @@ for(const width of [1440,390]) test(`Shares and Notifications hide the sidebar a
   } finally {await page.close();}
 });
 
-test('client review requests have a deadline and approved versions use the dedicated publish action',async()=>{
-  const {page,errors,requests}=await open(1440,{reviews:true});
+test('client review requests have a 24-hour deadline and approved versions use the dedicated publish action',async()=>{
+  const {page,errors,requests}=await open(1440,{reviews:true,hourCycle:24});
   try {
     await page.getByRole('button',{name:/More actions: Campaign.png/}).click();
     await page.getByRole('menuitem',{name:'Share',exact:true}).click();
@@ -159,7 +217,10 @@ test('client review requests have a deadline and approved versions use the dedic
     await hub.locator('.fms-share-invite [data-slot=select-trigger]').click();
     await page.getByRole('option',{name:'Request approval',exact:true}).click();
     await expect(hub.getByRole('button',{name:'Request approval',exact:true})).toBeDisabled();
-    await hub.locator('input[type=datetime-local]').fill('2026-11-08T16:30');
+    await expect(hub.getByRole('spinbutton',{name:/AM\/PM/})).toHaveCount(0);
+    await hub.getByRole('button',{name:/Choose date/}).click();
+    const calendar=page.getByRole('grid',{name:/November 2026/});
+    await calendar.getByRole('button',{name:/November 8, 2026/}).click({timeout:5000});
     await hub.getByRole('button',{name:'Request approval',exact:true}).click();
     await expect(hub.getByText('Approved',{exact:true})).toBeVisible();
     const invite=requests.find(request=>request.path.endsWith('/shares/invitations'));
@@ -227,7 +288,7 @@ test('creates a protected share from a file, copies the one-time URL and revokes
     await page.getByRole('tab',{name:'Revoked'}).click();
     await expect(page.getByText('Campaign launch',{exact:true})).toBeVisible();
     assert.deepEqual(requests.filter(request=>request.method==='PATCH').map(request=>request.body),[
-      {revision:1,title:'Campaign launch',allowDownload:true,allowArchive:true,collectAnalytics:false},
+      {revision:1,title:'Campaign launch',allowDownload:true,allowArchive:true,collectAnalytics:false,recipientPermission:null},
       {revision:2,revoked:true},
     ]);
     assert.deepEqual(errors,[]);
@@ -292,8 +353,10 @@ test('trash restores with the current revision and shows its restoration history
 test('notifications mark visible rows in one batch without replacing the list',async()=>{
  const {page,errors,requests}=await open();try{
   await expect(page.locator('.fms-notification-badge')).toHaveText('9+');
+  assert.equal(requests.find(request=>request.path.endsWith('/notifications')).query.limit,'10');
   await nav(page,'Notifications');
   await expect(page.getByRole('button',{name:/Campaign.png/})).toBeVisible();
+  assert.ok(requests.some(request=>request.path.endsWith('/notifications')&&request.query.limit==='60'));
   const row=page.getByRole('listitem').filter({hasText:'Campaign.png'});await row.evaluate(el=>window.originalNotification=el);
   await expect.poll(()=>requests.filter(r=>r.path.endsWith('/notifications/read-visible')).length).toBe(1);
   await expect(page.getByText('Actual author',{exact:true})).toBeVisible();

@@ -56,6 +56,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+      postgres:
+        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_DB: studio_ci
+          POSTGRES_USER: studio
+          POSTGRES_PASSWORD: studio-test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U studio -d studio_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     defaults:
       run:
         working-directory: studio/tests/integrations
@@ -73,13 +86,22 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: '8.5'
-          extensions: mbstring, pdo_sqlite, sqlite3, pdo_mysql, pcntl, gd, imagick, sodium
+          extensions: mbstring, pdo_sqlite, sqlite3, pdo_mysql, pdo_pgsql, pcntl, gd, imagick, sodium
           ini-values: memory_limit=1G
           tools: composer:v2
           coverage: none
       - run: composer validate --strict
       - run: composer update --prefer-dist --no-interaction --no-progress
       - run: vendor/bin/phpunit --fail-on-skipped --exclude-group studio-infrastructure
+      - name: Verify the full migration lifecycle on MySQL
+        env:
+          FMS_MIGRATION_DB_PORT: ${{ job.services.mysql.ports[3306] }}
+        run: vendor/bin/phpunit ../MigrationRollbackTest.php
+      - name: Verify the full migration lifecycle on PostgreSQL
+        env:
+          FMS_MIGRATION_DB_DRIVER: pgsql
+          FMS_MIGRATION_DB_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: vendor/bin/phpunit ../MigrationRollbackTest.php
       - name: Start an isolated S3 service
         run: |
           docker run --rm -d --name studio-ci-s3 -p 127.0.0.1::9090 adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92

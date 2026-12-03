@@ -18,13 +18,14 @@ function json(xhr: XMLHttpRequest): unknown {
 
 export function createUploadTransport(options: {
     baseUrl: string;
+    scope?: 'workspace' | 'share';
     csrfToken?: () => string;
     credentials?: RequestCredentials;
 }): TransferTransport {
     const base = options.baseUrl.replace(/\/$/, '');
     if (!/^https?:\/\//.test(base) && !base.startsWith('/'))
         throw new Error('An HTTP(S) or root-relative API URL is required.');
-    const path = (w: string, suffix: string) => `${base}/workspaces/${encodeURIComponent(w)}/${suffix}`;
+    const path = (w: string, suffix: string) => options.scope === 'share' ? `${base}/${suffix}` : `${base}/workspaces/${encodeURIComponent(w)}/${suffix}`;
     const partPath = (w: string, id: string, index: number) => path(w, `upload-sessions/${encodeURIComponent(id)}/parts/${index}`);
 
     async function request<T>(url: string, signal: AbortSignal, method = 'GET', data?: unknown): Promise<T> {
@@ -103,7 +104,7 @@ export function createUploadTransport(options: {
             return json(response) as Entry;
         },
         createSession: (w, parent, file, key, s) => request<UploadSession>(path(w, 'upload-sessions'), s, 'POST', {
-            parent, name: file.name, size: file.size, mime: file.type || 'application/octet-stream', key, direct: !!globalThis.crypto?.subtle,
+            parent, name: file.name, size: file.size, mime: file.type || 'application/octet-stream', key, direct: options.scope !== 'share' && !!globalThis.crypto?.subtle,
         }),
         session: (w, id, s) => request<UploadSession>(path(w, `upload-sessions/${encodeURIComponent(id)}`), s),
         part: async (w, id, index, blob, s, progress, transport) => {

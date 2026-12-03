@@ -2,7 +2,7 @@ import type {ManagementTransport} from './management-contracts';
 import type {TransferTransport} from './uploads';
 export interface ClientPortal {name:string|null;intro:string|null;accent:string|null}
 export interface WorkspaceIdentity {emoji?:string|null;kind?:'personal'|'team';requestKey?:string}
-export interface Workspace { portal?:ClientPortal; groupsEnabled?:boolean; folderTemplates?:{id:string;label:string}[]; indexedSearch?:boolean; semanticSearch?:boolean; emoji?:string|null;workspaceType?:'personal'|'team'; commentsEnabled?:boolean; isDefault?:boolean; permissions?: Record<string, boolean>; id: string; name: string; role: 'owner' | 'admin' | 'editor' | 'viewer'; updatedAt?: string | null; backgroundArchives?: boolean; guestUploads?: boolean }
+export interface Workspace { portal?:ClientPortal; groupsEnabled?:boolean; hourCycle?:12|24|null; folderTemplates?:{id:string;label:string}[]; indexedSearch?:boolean; semanticSearch?:boolean; emoji?:string|null;workspaceType?:'personal'|'team'; commentsEnabled?:boolean; isDefault?:boolean; permissions?: Record<string, boolean>; id: string; name: string; role: 'owner' | 'admin' | 'editor' | 'viewer'; updatedAt?: string | null; backgroundArchives?: boolean; guestUploads?: boolean }
 export interface WorkspaceGroup {id:string;name:string;role:'viewer'|'editor';revision:number;membersCount:number}
 export interface WorkspaceGroupMember {type:string;id:string;name:string}
 export interface WorkspaceMember {id:string; name:string|null; email?:string|null; avatarUrl?:string|null; role:string; canRemove:boolean}
@@ -216,7 +216,7 @@ export interface StudioTransport {
   trash(workspace: string, entry: string, revision: number, signal: AbortSignal): Promise<Entry>;
   restore(workspace: string, entry: string, revision: number, signal: AbortSignal): Promise<Entry>;
   workspace?(id: string, signal: AbortSignal): Promise<Workspace>;
-  workspaces(signal: AbortSignal): Promise<{items: Workspace[]; canCreate: boolean;workspaceIdentity?:boolean;workspacesEnabled?:boolean;workspaceLimit?:number;workspaceCreationAllowed?:boolean;appearance?:{primaryColor?:string};viewer?:{name?:string|null;email?:string|null;avatarUrl?:string|null}}>;
+  workspaces(signal: AbortSignal): Promise<{items: Workspace[]; canCreate: boolean;canAdminister?:boolean;workspaceIdentity?:boolean;workspacesEnabled?:boolean;workspaceLimit?:number;workspaceCreationAllowed?:boolean;appearance?:{primaryColor?:string};viewer?:{name?:string|null;email?:string|null;avatarUrl?:string|null}}>;
   createWorkspace(name: string, signal: AbortSignal, identity?:WorkspaceIdentity): Promise<Workspace>;
   browse(workspace: string, query: BrowseQuery, cursor: string | null, signal: AbortSignal): Promise<EntryPage>;
   createFolder(workspace: string, parent: string | null, name: string, signal: AbortSignal): Promise<Entry>;
@@ -244,6 +244,8 @@ export interface StudioOptions {
   workspaceId?: string;
   workspaceIds?: string[];
   locale?: string;
+  /** Override the installation's clock format. Use null to follow the locale. */
+  hourCycle?: 12 | 24 | null;
   shortcuts?: false | import('./shortcuts/registry').ShortcutOptions;
   localization?:import('./workspace-i18n').StudioLocalization;
   theme?: 'light' | 'dark';

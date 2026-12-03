@@ -1,3 +1,4 @@
+import {localeAssets} from './locale-assets.mjs';
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -6,6 +7,7 @@ import {chromium,expect} from '@playwright/test';
 let browser,server,origin;
 before(async()=>{
  const assets=new Map(await Promise.all(['studio.js','studio.css','studio-mark.svg','filament.svg'].map(async name=>['/'+name,await readFile(new URL('../../packages/react/dist/'+name,import.meta.url))])));
+ for(const [name,value] of await localeAssets({raw:true}))assets.set('/'+name,value);
  server=createServer((req,res)=>{const path=new URL(req.url,'http://localhost').pathname;res.setHeader('Content-Type',path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.svg')?'image/svg+xml':'text/html');res.end(assets.get(path)??'<div id="studio" style="height:100vh"></div>')});await new Promise(r=>server.listen(0,'127.0.0.1',r));origin=`http://127.0.0.1:${server.address().port}`;browser=await chromium.launch();
 });
 after(async()=>{await browser?.close();await new Promise(r=>server?.close(r));});

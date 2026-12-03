@@ -6,6 +6,7 @@ import {notificationEventLabels} from './NotificationsPage';
 import {useManagementMessages, type ManagementLocale} from './shared';
 
 const INBOX_INTERVAL_MS = 15_000;
+const INBOX_POLL_LIMIT = 10;
 
 export function StudioToasts({queue, portal, label}: {queue: ToastQueue; portal: HTMLDivElement; label: string}) {
   // React Aria's outside-hiding walk can mark a sibling toast inert inside a
@@ -39,7 +40,7 @@ export function useInboxToasts(
   useEffect(() => {
     if (!list || !workspace) return;
     const controller = new AbortController();
-    const fetchInbox = () => list(workspace, false, null, controller.signal);
+    const fetchInbox = () => list(workspace, false, null, controller.signal, INBOX_POLL_LIMIT);
     const toastKeys = new Set<string>();
     let previousPage: Set<string> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;

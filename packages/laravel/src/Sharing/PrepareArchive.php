@@ -33,7 +33,9 @@ final class PrepareArchive implements ShouldQueue
         $path = tempnam(sys_get_temp_dir(), 'fms-archive-');
         $key = 'flex-media-studio/archives/'.$this->id.'-'.bin2hex(random_bytes(16)).'.zip';
         try {
-            DB::table('fms_archive_jobs')->where('id', $this->id)->where('state', 'processing')->where('lease_token', $lease)->update(['object_key' => $key, 'updated_at' => now()]);
+            $registered = DB::table('fms_archive_jobs')->where('id', $this->id)->where('state', 'processing')->where('lease_token', $lease)
+                ->where('expires_at', '>', now())->update(['object_key' => $key, 'updated_at' => now()]);
+            abort_unless($registered === 1, 409);
             if ($path === false) {
                 throw new \RuntimeException('Cannot create temporary archive.');
             }
@@ -41,7 +43,8 @@ final class PrepareArchive implements ShouldQueue
             $raw = DB::table('fms_workspaces')->where('id', $job->workspace_id)->first();
             abort_if($raw === null, 404);
             $tenant = TenantIdentity::fromWorkspace($raw);
-            $authorize = function () use ($access, $principal, $raw, $tenant, $lease, $job, $shares): object {
+            $ids = json_decode($job->entries, true, 512, JSON_THROW_ON_ERROR);
+            $authorize = function () use ($access, $principal, $raw, $tenant, $lease, $job, $shares, $ids): object {
                 abort_unless(DB::table('fms_archive_jobs')->where('id', $this->id)->where('state', 'processing')->where('lease_token', $lease)->where('expires_at', '>', now())->exists(), 409);
                 if ($job->share_id !== null) {
                     $shares->enabled();
@@ -53,7 +56,6 @@ final class PrepareArchive implements ShouldQueue
                 if ($job->share_id !== null) {
                     $permissions = app(StudioPermissions::class);
                     $permissions->authorize($permissions->actor($principal), 'shares.manage', $workspace);
-                    $ids = json_decode($job->entries, true, 512, JSON_THROW_ON_ERROR);
                     $roots = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $ids)->whereNull('trashed_at')->get()->all();
                     $allowed = DB::table('fms_share_entries')->where('share_id', $job->share_id)->pluck('entry_id')->all();
                     abort_unless(count($roots) === count($ids) && count($shares->accessible($workspace, $principal, $roots, $allowed)) === count($roots), 404);
@@ -62,7 +64,6 @@ final class PrepareArchive implements ShouldQueue
                 return $workspace;
             };
             $workspace = $authorize();
-            $ids = json_decode($job->entries, true, 512, JSON_THROW_ON_ERROR);
             $roots = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $ids)->whereNull('trashed_at')->get()->all();
             $shareRoots = $job->share_id === null ? null : DB::table('fms_share_entries')->where('share_id', $job->share_id)->pluck('entry_id')->all();
             abort_unless(count($roots) === count($ids) && count($shares->accessible($workspace, $principal, $roots, $shareRoots)) === count($roots), 404);
@@ -73,25 +74,34 @@ final class PrepareArchive implements ShouldQueue
             try {
                 $limit = max(1, min(50000, (int) config('media-studio.downloads.background_max_entries', 50000)));
                 $fingerprint = $archives->write($workspace, $principal, $roots, $authorize, $stream, $limit);
-                rewind($stream);
+                $authorize();
+                if (! rewind($stream)) {
+                    throw new \RuntimeException('Cannot rewind the prepared archive.');
+                }
                 if (! Storage::disk($job->disk)->put($key, $stream, ['visibility' => 'private'])) {
                     throw new \RuntimeException('Cannot store archive.');
                 }
             } finally {
                 fclose($stream);
             }
-            $authorize();
+            $workspace = $authorize();
             abort_unless(hash_equals($fingerprint, $archives->fingerprint($workspace, $principal, $roots, $limit)), 409);
             $published = DB::table('fms_archive_jobs')->where('id', $this->id)->where('state', 'processing')->where('lease_token', $lease)->where('expires_at', '>', now())->update([
                 'state' => 'ready', 'object_key' => $key, 'fingerprint' => $fingerprint,
-                'size_bytes' => filesize($path), 'updated_at' => now(),
+                'size_bytes' => filesize($path), 'lease_token' => null, 'updated_at' => now(),
             ]);
             if ($published !== 1) {
-                Storage::disk($job->disk)->delete($key);
+                ArchiveStorage::delete($this->id, $job->disk, $key);
             }
         } catch (\Throwable $exception) {
-            Storage::disk($job->disk)->delete($key);
-            DB::table('fms_archive_jobs')->where('id', $this->id)->where('state', 'processing')->where('lease_token', $lease)->update(['state' => 'failed', 'updated_at' => now()]);
+            DB::table('fms_archive_jobs')->where('id', $this->id)->where('state', 'processing')->where('lease_token', $lease)->update(['state' => 'failed', 'lease_token' => null, 'updated_at' => now()]);
+            try {
+                ArchiveStorage::delete($this->id, $job->disk, $key);
+            } catch (\Throwable $cleanupError) {
+                // Keep the object key on the failed job so maintenance can retry deletion.
+                report($cleanupError);
+            }
+
             throw $exception;
         } finally {
             if (is_string($path) && is_file($path)) {

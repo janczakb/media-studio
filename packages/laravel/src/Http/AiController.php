@@ -17,13 +17,7 @@ final class AiController
     {
         $installed = class_exists(Server::class);
         $enabled = config('media-studio.mcp.enabled') === true;
-        $canUse = app(McpAccess::class)->allows($request->user());
-        $tools = [];
-        foreach (array_keys(McpAccess::TOOLS) as $tool) {
-            if (app(McpAccess::class)->allows($request->user(), $tool)) {
-                $tools[] = $tool;
-            }
-        }
+        ['canUse' => $canUse, 'tools' => $tools] = app(McpAccess::class)->builtinCapabilities($request->user());
 
         return response()->json([
             'assistant' => app(AssistantConfiguration::class)->publicConfiguration(),

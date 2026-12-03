@@ -16,11 +16,20 @@ return new class extends Migration
                 $table->char('principal_key', 64)->nullable();
             });
         }
-        DB::table('fms_memberships')->orderBy('id')->chunkById(500, function ($rows): void {
-            foreach ($rows as $row) {
-                DB::table('fms_memberships')->where('id', $row->id)->update(['principal_key' => hash('sha256', json_encode([$row->principal_type, $row->principal_id], JSON_THROW_ON_ERROR))]);
-            }
-        });
+        $table = DB::connection()->getQueryGrammar()->wrapTable('fms_memberships');
+        DB::table('fms_memberships')->whereNull('principal_key')
+            ->select(['id', 'principal_type', 'principal_id'])->chunkById(250, function ($rows) use ($table): void {
+                $ids = $rows->pluck('id')->all();
+                $cases = implode(' ', array_fill(0, count($ids), 'WHEN ? THEN ?'));
+                $in = implode(', ', array_fill(0, count($ids), '?'));
+                $bindings = [];
+                foreach ($rows as $row) {
+                    $bindings[] = $row->id;
+                    $bindings[] = hash('sha256', json_encode([$row->principal_type, $row->principal_id], JSON_THROW_ON_ERROR));
+                }
+                DB::update("UPDATE {$table} SET principal_key = CASE id {$cases} ELSE principal_key END
+                    WHERE principal_key IS NULL AND id IN ({$in})", [...$bindings, ...$ids]);
+            });
         $this->withWorkspaceForeignKeyIndex(function (): void {
             Schema::table('fms_memberships', function (Blueprint $table): void {
                 $table->dropUnique('fms_member_identity');

@@ -14,18 +14,26 @@ use UseFlex\MediaStudio\Library\AssetRights;
 
 final class MediaResponse
 {
+    public static function allowsInline(?string $mime): bool
+    {
+        return preg_match('~\A(?:image/(?:jpeg|png|webp|avif|gif)|video/[a-z0-9.+-]+|audio/[a-z0-9.+-]+|application/pdf)\z~', $mime ?? '') === 1;
+    }
+
     public function stream(Request $request, object $record, ?DeliveryResource $resource = null, bool $allowRedirect = true): Response
     {
         // Expiring assets stay behind Studio authorization on each request.
         $expires = $resource !== null && $resource->role !== 'archive' ? AssetRights::authorizeVersion($resource->version, $resource->workspace) : null;
-        if ($allowRedirect && $resource !== null && $expires === null && ($redirect = app(Delivery::class)->redirect($resource)) !== null) {
+        $head = $request->isMethod('HEAD');
+        if (! $head && $allowRedirect && $resource !== null && $expires === null && ($redirect = app(Delivery::class)->redirect($resource)) !== null) {
             return $redirect;
         }
-        $size = $record->size_bytes === null ? Storage::disk($record->disk)->size($record->object_key) : (int) $record->size_bytes;
+        $disk = Storage::disk($record->disk);
+        $size = $record->size_bytes === null ? $disk->size($record->object_key) : (int) $record->size_bytes;
         $start = 0;
         $end = max(0, $size - 1);
         $partial = false;
-        $range = $request->header('Range');
+        // This response does not provide a validator for conditional ranges.
+        $range = $request->isMethod('GET') && ! $request->headers->has('If-Range') ? $request->header('Range') : null;
         if (is_string($range)) {
             abort_unless(preg_match('/\Abytes=(\d*)-(\d*)\z/', $range, $parts) && $size > 0, 416, 'Unsupported range.', ['Content-Range' => 'bytes */'.$size]);
             abort_if($parts[1] === '' && $parts[2] === '', 416, 'Invalid range.', ['Content-Range' => 'bytes */'.$size]);
@@ -40,7 +48,15 @@ final class MediaResponse
             $partial = true;
         }
         $length = $size === 0 ? 0 : $end - $start + 1;
-        $disk = Storage::disk($record->disk);
+        $inline = self::allowsInline($record->mime_type) && ! ($resource?->download || $request->boolean('download'));
+        $headers = ['Content-Type' => $record->mime_type, 'Content-Length' => (string) $length, 'Accept-Ranges' => 'bytes',
+            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
+        $disposition = $inline ? 'inline' : 'attachment';
+        if ($head) {
+            abort_if($record->size_bytes !== null && ! $disk->fileExists($record->object_key), 404);
+
+            return response()->streamDownload(static function (): void {}, $record->name, $headers, $disposition);
+        }
         if ($disk instanceof AwsS3V3Adapter) {
             // S3 serves precisely the requested bytes; no complete download/seek fallback.
             $result = $disk->getClient()->getObject([
@@ -68,7 +84,6 @@ final class MediaResponse
             };
             $close = static fn () => fclose($stream);
         }
-        $inline = preg_match('~\A(?:image/(?:jpeg|png|webp|avif|gif)|video/[a-z0-9.+-]+|audio/[a-z0-9.+-]+|application/pdf)\z~', $record->mime_type) === 1 && ! ($resource?->download || $request->boolean('download'));
         $response = response()->streamDownload(static function () use ($reader, $close, $length): void {
             try {
                 $remaining = $length;
@@ -83,7 +98,7 @@ final class MediaResponse
             } finally {
                 $close();
             }
-        }, $record->name, ['Content-Type' => $record->mime_type, 'Content-Length' => (string) $length, 'Accept-Ranges' => 'bytes', 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'], $inline ? 'inline' : 'attachment');
+        }, $record->name, $headers, $disposition);
         if ($partial) {
             $response->setStatusCode(206);
             $response->headers->set('Content-Range', 'bytes '.$start.'-'.$end.'/'.$size);

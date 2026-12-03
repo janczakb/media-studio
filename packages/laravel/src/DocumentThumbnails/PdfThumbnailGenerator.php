@@ -22,7 +22,7 @@ final class PdfThumbnailGenerator implements ThumbnailGenerator
         }
         try {
             $rasterizer = new PdfPageRasterizer(app(ProcessExecutor::class), $binary, $profile['width'], $profile['timeout']);
-            $png = $rasterizer->png($sourcePath, 1, $profile['max_raster_bytes']);
+            $png = $rasterizer->png($sourcePath, 1, $profile['max_raster_bytes'], cropBox: true);
             if ($png === '' || fwrite($output, $png) !== strlen($png)) {
                 throw new RuntimeException('document_render_failed');
             }

@@ -8,6 +8,7 @@ use Illuminate\Auth\GenericUser;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
+use UseFlex\MediaStudio\Uploads\S3Multipart;
 use UseFlex\MediaStudio\Uploads\UploadSessions;
 
 final class UploadSessionsTest extends TestCase
@@ -53,6 +54,8 @@ final class UploadSessionsTest extends TestCase
         $entry = $this->postJson($this->url($workspace, 'upload-sessions/'.$id.'/complete'))->assertOk()->json('id');
         $this->postJson($this->url($workspace, 'upload-sessions/'.$id.'/complete'))->assertOk()->assertJsonPath('id', $entry);
         $this->assertDatabaseCount('fms_asset_versions', 1);
+        $this->assertDatabaseCount('fms_upload_parts', 0);
+        $this->getJson($this->url($workspace, 'upload-sessions/'.$id))->assertOk()->assertJsonPath('acceptedParts', [0, 1, 2]);
         $version = DB::table('fms_asset_versions')->first();
         $this->assertSame($bytes, Storage::disk('studio-test')->get($version->object_key));
         $this->assertSame(hash('sha256', $bytes), $version->sha256);
@@ -118,6 +121,34 @@ final class UploadSessionsTest extends TestCase
         $this->postJson($this->url($workspace, 'upload-sessions'), ['name' => 'large.txt', 'size' => 1048577, 'key' => 'chunk-test-key-000005'])->assertUnprocessable();
         $this->postJson($this->url($workspace, 'upload-sessions'), ['name' => '../file.txt', 'size' => 3, 'key' => 'chunk-test-key-000006'])->assertUnprocessable();
         $this->getJson($this->url($workspace, 'upload-sessions/'.$first['id']))->assertJsonPath('state', 'uploading');
+    }
+
+    public function test_reserved_bytes_include_unclosed_remote_uploads_without_counting_active_ones_twice(): void
+    {
+        $this->freezeTime();
+        $workspace = $this->workspace();
+        config(['media-studio.upload.sessions.max_active' => 20]);
+        $fixtures = [
+            ['uploading', 'local', null, false, false, 4],
+            ['uploading', S3Multipart::TRANSPORT, 'open-active', false, false, 6],
+            ['uploading', S3Multipart::TRANSPORT, 'open-expired', true, false, 8],
+            ['cancelled', S3Multipart::TRANSPORT, 'open-cancelled', false, false, 10],
+            ['cancelled', S3Multipart::TRANSPORT, 'cleaned', false, true, 12],
+            ['uploading', 'local', null, true, false, 14],
+        ];
+        foreach ($fixtures as $index => [$state, $transport, $provider, $expired, $cleaned, $size]) {
+            $session = $this->createSession($workspace, "fixture-{$index}.txt", $size, "fixture-staging-key-{$index}");
+            DB::table('fms_upload_sessions')->where('public_id', $session['id'])->update([
+                'state' => $state, 'transport' => $transport, 'provider_upload_id' => $provider,
+                'expires_at' => $expired ? now() : now()->addHour(), 'cleaned_at' => $cleaned ? now() : null,
+            ]);
+        }
+
+        config(['media-studio.upload.sessions.max_reserved_bytes' => 30]);
+        $this->postJson($this->url($workspace, 'upload-sessions'), [
+            'name' => 'over-limit.txt', 'size' => 3, 'key' => 'staging-over-limit-key',
+        ])->assertTooManyRequests()->assertJsonPath('message', 'Workspace upload staging capacity is reserved by other uploads.');
+        $this->createSession($workspace, 'fits.txt', 2, 'staging-exact-fit-key');
     }
 
     public function test_finalization_streams_outside_sql_transaction_and_lease_is_fenced_at_publish(): void

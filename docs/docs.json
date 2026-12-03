@@ -104,6 +104,7 @@
             "group": "File previews and processing",
             "pages": [
               "file-previews",
+              "rendition-processing",
               "image-annotations",
               "image-preview-sdk",
               "document-thumbnails",
@@ -113,7 +114,6 @@
               "image-conversions",
               "image-rendition-presets",
               "external-renditions",
-              "rendition-processing",
               "processing-configuration",
               "media-versions"
             ]
@@ -133,6 +133,7 @@
             "group": "Maintenance",
             "pages": [
               "operations",
+              "administration",
               "queues-and-scheduler",
               "trash",
               "workspace-retirement",

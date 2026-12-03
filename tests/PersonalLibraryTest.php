@@ -92,7 +92,7 @@ final class PersonalLibraryTest extends TestCase
             ->assertJsonPath('items.1.id', $files[0])->assertJsonPath('hasMore', false)->json();
         $queries = DB::getQueryLog();
         DB::disableQueryLog();
-        $this->assertCount(3, $queries);
+        $this->assertCount(2, $queries);
         $pageQuery = collect($queries)->first(fn (array $query): bool => str_contains($query['query'], 'fms_personal_entries'));
         $plan = DB::select('EXPLAIN QUERY PLAN '.$pageQuery['query'], $pageQuery['bindings']);
         $planText = implode(' ', array_column($plan, 'detail'));

@@ -72,6 +72,29 @@ final class AssistantTest extends TestCase
         $this->assertStringContainsString('Hello world', $response->streamedContent());
     }
 
+    public function test_stream_delivers_terminal_event_when_the_run_finishes_during_a_poll(): void
+    {
+        $workspace = $this->workspace();
+        $path = $this->url($workspace, 'assistant/conversations');
+        $conversation = $this->postJson($path)->assertCreated()->json('id');
+        $run = $this->postJson("$path/$conversation/messages", ['key' => (string) Str::uuid(), 'text' => 'Hello', 'model' => 'fast'])
+            ->assertAccepted()->json('id');
+        RunAssistant::event($run, 'delta', ['text' => 'Before completion']);
+        $finished = false;
+        DB::listen(static function ($query) use ($run, &$finished): void {
+            if (! $finished && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'fms_ai_events')) {
+                $finished = true;
+                RunAssistant::finish($run, 'completed');
+            }
+        });
+
+        $body = $this->get("$path/$conversation/runs/$run/events")->assertOk()->streamedContent();
+        self::assertTrue($finished);
+        self::assertStringContainsString('Before completion', $body);
+        self::assertSame(1, substr_count($body, "event: done\n"));
+        self::assertStringContainsString('"state":"completed"', $body);
+    }
+
     public function test_installed_sdk_adapter_normalizes_real_sdk_stream_events(): void
     {
         StudioAgent::fake(['A streamed answer.']);
@@ -209,6 +232,29 @@ final class AssistantTest extends TestCase
         $this->assertSame('Message 67', $gateway->captured[0][0]['content']);
         $this->actingAs(new GenericUser(['id' => 'other-user']));
         $this->getJson("$path/$chat?before={$ids[100]}")->assertNotFound();
+    }
+
+    public function test_timeout_rechecks_heartbeat_and_preserves_partial_response_once(): void
+    {
+        Queue::fake([RunAssistant::class]);
+        $workspace = $this->workspace();
+        $path = $this->url($workspace, 'assistant/conversations');
+        $chat = $this->postJson($path)->assertCreated()->json('id');
+        $this->postJson("$path/$chat/messages", ['key' => (string) Str::uuid(), 'text' => 'Question', 'model' => 'fast'])->assertAccepted();
+        $run = Queue::pushed(RunAssistant::class)->first()->run;
+        DB::table('fms_ai_runs')->where('id', $run)->update(['state' => 'running', 'partial_text' => 'Saved response']);
+        $cutoff = now()->subMinutes(10);
+
+        $this->assertFalse(RunAssistant::finish($run, 'failed', 'Timeout', $cutoff));
+        $this->assertDatabaseHas('fms_ai_conversations', ['id' => $chat, 'active_run' => $run]);
+        $this->assertDatabaseHas('fms_ai_runs', ['id' => $run, 'state' => 'running']);
+        DB::table('fms_ai_runs')->where('id', $run)->update(['updated_at' => now()->subMinutes(11)]);
+
+        $this->assertTrue(RunAssistant::finish($run, 'failed', 'Timeout', $cutoff));
+        $this->assertFalse(RunAssistant::finish($run, 'failed', 'Timeout', $cutoff));
+        $this->assertDatabaseHas('fms_ai_conversations', ['id' => $chat, 'active_run' => null, 'message_count' => 2]);
+        $this->assertDatabaseHas('fms_ai_messages', ['run_id' => $run, 'role' => 'assistant', 'content' => 'Saved response']);
+        $this->assertSame(1, DB::table('fms_ai_events')->where('run_id', $run)->where('type', 'done')->count());
     }
 
     public function test_chat_retention_is_optional_bounded_and_skips_active_chats(): void

@@ -32,6 +32,28 @@ final class NativeRenditionsTest extends TestCase
             ->assertCreated()->json();
     }
 
+    public function test_upload_reserves_sixteen_presets_in_one_insert_and_dispatches_one_job(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $presets = [];
+        for ($size = 1; $size <= 16; $size++) {
+            $presets['variant-'.$size] = ['width' => $size * 32, 'height' => $size * 32, 'format' => 'webp'];
+        }
+        config()->set('media-studio.processing.renditions', $presets);
+        $workspace = $this->workspace();
+        $inserts = 0;
+        DB::listen(static function ($query) use (&$inserts): void {
+            if (preg_match('/^insert(?: or ignore)? into ["`]?fms_renditions["`]? /i', $query->sql)) {
+                $inserts++;
+            }
+        });
+        $file = $this->upload($workspace);
+
+        self::assertSame(1, $inserts);
+        self::assertSame(16, DB::table('fms_renditions')->where('version_id', $file['versionId'])->where('state', 'queued')->count());
+        Bus::assertDispatchedTimes(GenerateThumbnail::class, 1);
+    }
+
     public function test_picker_thumbnail_projection_uses_only_the_requested_published_preset(): void
     {
         Bus::fake([GenerateThumbnail::class]);
@@ -248,6 +270,7 @@ final class NativeRenditionsTest extends TestCase
         $job = Bus::dispatched(GenerateThumbnail::class)->first();
         $job->handle(app(ThumbnailProcessor::class));
         $this->assertSame(1, $disk->reads);
+        $this->assertSame(['thumbnail-v1', 'preview-v1'], $disk->writtenPresets);
         $job->handle(app(ThumbnailProcessor::class));
         $this->assertSame(1, $disk->reads);
 
@@ -256,6 +279,35 @@ final class NativeRenditionsTest extends TestCase
         $job->handle(app(ThumbnailProcessor::class));
         $this->assertSame(2, DB::table('fms_renditions')->where('state', 'processing')->count());
         $this->assertCount(3, $disk->allFiles());
+    }
+
+    public function test_abandoned_output_has_a_durable_receipt_and_is_prunable_without_touching_originals(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $file = $this->upload($workspace);
+        $source = DB::table('fms_asset_versions')->where('id', $file['versionId'])->first();
+        $base = Storage::disk($source->disk);
+        $disk = new CountingRenditionDisk($base->getDriver(), $base->getAdapter(), $base->getConfig());
+        Storage::set($source->disk, $disk);
+        $disk->expireOnWrite = true;
+        $disk->denyDelete = true;
+
+        Bus::dispatched(GenerateThumbnail::class)->first()->handle(app(ThumbnailProcessor::class));
+
+        self::assertSame([true], $disk->receiptsBeforeWrite);
+        $receipt = DB::table('fms_retired_renditions')->sole();
+        $disk->assertExists([$source->object_key, $receipt->object_key]);
+        $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertJsonPath('thumbnailUrl', null);
+
+        $disk->denyDelete = false;
+        $this->artisan('media-studio:renditions:prune', ['workspace' => $workspace, '--apply' => true])->assertSuccessful();
+        $disk->assertExists($receipt->object_key);
+        $this->travel(2)->days();
+        $this->artisan('media-studio:renditions:prune', ['workspace' => $workspace, '--apply' => true])->assertSuccessful();
+        $disk->assertMissing($receipt->object_key);
+        $disk->assertExists($source->object_key);
+        $this->assertDatabaseCount('fms_retired_renditions', 0);
     }
 
     public function test_reconciliation_recovers_a_lost_dispatch_and_rechecks_the_worker_principal(): void
@@ -274,6 +326,67 @@ final class NativeRenditionsTest extends TestCase
         Bus::assertDispatchedTimes(GenerateThumbnail::class, 2);
         $this->getJson($this->url($workspace))->assertJsonPath('items.0.thumbnailState', 'blocked')->assertJsonPath('items.0.previewState', 'blocked');
         $this->artisan('media-studio:renditions:reconcile', ['--limit' => 0])->assertExitCode(2);
+    }
+
+    public function test_recovery_finalizes_expired_attempts_without_touching_a_live_lease_or_recent_dispatch(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $file = $this->upload($workspace);
+        $versionRows = DB::table('fms_renditions')->where('version_id', $file['versionId']);
+        $thumbnail = (clone $versionRows)->where('preset', 'thumbnail-v1');
+        $preview = (clone $versionRows)->where('preset', 'preview-v1');
+        $thumbnail->update([
+            'state' => 'processing', 'attempts' => 3, 'lease_token' => str_repeat('a', 32), 'lease_expires_at' => now()->addMinute(),
+        ]);
+        $preview->update(['dispatch_attempts' => 12, 'last_dispatched_at' => now()]);
+
+        $this->artisan('media-studio:renditions:reconcile')->assertSuccessful();
+        self::assertSame('processing', (clone $thumbnail)->value('state'));
+        self::assertSame('queued', (clone $preview)->value('state'));
+
+        $thumbnail->update(['lease_expires_at' => now()->subMinute()]);
+        $preview->update(['last_dispatched_at' => now()->subHour()]);
+        $this->artisan('media-studio:renditions:reconcile')->assertSuccessful();
+        self::assertSame('processing_attempts_exhausted', (clone $thumbnail)->value('failure_code'));
+        self::assertNull((clone $thumbnail)->value('lease_token'));
+        self::assertSame('dispatch_attempts_exhausted', (clone $preview)->value('failure_code'));
+        $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertOk()
+            ->assertJsonPath('thumbnailState', 'failed')->assertJsonPath('previewState', 'failed');
+        Bus::assertDispatchedTimes(GenerateThumbnail::class, 1);
+    }
+
+    public function test_worker_and_reconciler_use_the_identity_of_each_rendition(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $file = $this->upload($workspace);
+        $preview = DB::table('fms_renditions')->where('version_id', $file['versionId'])->where('preset', 'preview-v1');
+        $preview->update(['principal_id' => 'removed-member', 'last_dispatched_at' => null]);
+
+        Bus::dispatched(GenerateThumbnail::class)->first()->handle(app(ThumbnailProcessor::class));
+        self::assertSame('queued', $preview->value('state'));
+        self::assertSame(0, (int) $preview->value('attempts'));
+        $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertJsonPath('thumbnailState', 'ready');
+
+        $this->artisan('media-studio:renditions:reconcile')->assertSuccessful();
+        self::assertSame('permission_revoked', $preview->value('failure_code'));
+        $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertJsonPath('thumbnailState', 'ready');
+    }
+
+    public function test_fenced_workspace_does_not_consume_the_reconciliation_limit(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $locked = $this->workspace('Locked');
+        $this->upload($locked);
+        $active = $this->workspace('Active');
+        $file = $this->upload($active);
+
+        DB::table('fms_renditions')->update(['last_dispatched_at' => null]);
+        DB::table('fms_workspaces')->where('public_id', $locked)->update(['tree_operation_id' => (string) Str::ulid()]);
+        $this->artisan('media-studio:renditions:reconcile', ['--limit' => 1])->assertSuccessful();
+        Bus::assertDispatchedTimes(GenerateThumbnail::class, 3);
+        self::assertSame($file['versionId'], Bus::dispatched(GenerateThumbnail::class)->last()->versionId);
     }
 
     public function test_existing_minimal_thumbnail_configuration_keeps_working_with_default_recipes(): void
@@ -321,14 +434,42 @@ final class NativeRenditionsTest extends TestCase
         $file = $this->upload($workspace);
         $version = DB::table('fms_asset_versions')->where('id', $file['versionId'])->first();
         Storage::disk($version->disk)->put($version->object_key, 'replaced contents');
-        try {
-            Bus::dispatched(GenerateThumbnail::class)->first()->handle(app(ThumbnailProcessor::class));
-            $this->fail('Changed bytes must be rejected.');
-        } catch (\RuntimeException $error) {
-            $this->assertSame('source_changed', $error->getMessage());
-        }
+        $base = Storage::disk($version->disk);
+        $disk = new CountingRenditionDisk($base->getDriver(), $base->getAdapter(), $base->getConfig());
+        Storage::set($version->disk, $disk);
+        $job = Bus::dispatched(GenerateThumbnail::class)->first();
+        $job->handle(app(ThumbnailProcessor::class));
+        $job->handle(app(ThumbnailProcessor::class));
+        DB::table('fms_renditions')->update(['last_dispatched_at' => null]);
+        $this->artisan('media-studio:renditions:reconcile')->assertSuccessful();
+        self::assertSame(1, $disk->reads);
+        Bus::assertDispatchedTimes(GenerateThumbnail::class, 1);
         $this->assertDatabaseHas('fms_renditions', ['preset' => 'thumbnail-v1', 'failure_code' => 'source_changed', 'state' => 'failed']);
         $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertJsonPath('thumbnailUrl', null)->assertJsonPath('previewUrl', null);
+    }
+
+    public function test_temporary_storage_read_failure_automatically_retries(): void
+    {
+        Bus::fake([GenerateThumbnail::class]);
+        $workspace = $this->workspace();
+        $file = $this->upload($workspace);
+        $base = Storage::disk('studio-test');
+        $disk = new CountingRenditionDisk($base->getDriver(), $base->getAdapter(), $base->getConfig());
+        Storage::set('studio-test', $disk);
+        $disk->failNextRead = true;
+        $job = Bus::dispatched(GenerateThumbnail::class)->first();
+
+        try {
+            $job->handle(app(ThumbnailProcessor::class));
+            self::fail('A temporary storage outage must be retried by the queue.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('source_unavailable', $error->getMessage());
+        }
+
+        $job->handle(app(ThumbnailProcessor::class));
+        self::assertSame(2, $disk->reads);
+        $this->getJson($this->url($workspace, 'entries/'.$file['id']))->assertOk()
+            ->assertJsonPath('thumbnailState', 'ready')->assertJsonPath('previewState', 'ready');
     }
 
     public function test_custom_variants_are_reused_and_reauthorized_at_delivery_without_reading_originals_in_browse(): void
@@ -389,23 +530,43 @@ final class CountingRenditionDisk extends FilesystemAdapter
 {
     public int $reads = 0;
 
+    public array $writtenPresets = [];
+
     public bool $expireOnWrite = false;
+
+    public bool $denyDelete = false;
+
+    public bool $failNextRead = false;
+
+    public array $receiptsBeforeWrite = [];
 
     public function readStream($path)
     {
         $this->reads++;
+        if ($this->failNextRead) {
+            $this->failNextRead = false;
+
+            return null;
+        }
 
         return parent::readStream($path);
     }
 
     public function writeStream($path, $resource, array $options = [])
     {
+        $this->writtenPresets[] = basename($path);
+        $this->receiptsBeforeWrite[] = DB::table('fms_retired_renditions')->where('object_key', $path)->exists();
         if ($this->expireOnWrite) {
             DB::table('fms_renditions')->where('state', 'processing')->update(['lease_expires_at' => now()->subMinute()]);
         }
 
         return parent::writeStream($path, $resource, $options);
     }
+    public function delete($paths)
+    {
+        return ! $this->denyDelete && parent::delete($paths);
+    }
+
 }
 
 final class RenditionTestPost extends Model {}
