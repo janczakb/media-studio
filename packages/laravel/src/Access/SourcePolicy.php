@@ -7,8 +7,8 @@ namespace UseFlex\MediaStudio\Access;
 use Illuminate\Support\Facades\DB;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Integrations\Spatie\SourceAccess;
-use UseFlex\MediaStudio\Sources\DiskSourceAccess;
 use UseFlex\MediaStudio\Library\AssetRights;
+use UseFlex\MediaStudio\Sources\DiskSourceAccess;
 
 final class SourcePolicy
 {
@@ -20,7 +20,8 @@ final class SourcePolicy
             $hidden = DB::table('fms_tree_operation_nodes as n')->join('fms_tree_operations as o', 'o.id', '=', 'n.operation_id')
                 ->where('o.id', $workspace->tree_operation_id)->where('o.workspace_id', $workspace->id)->where('o.operation', 'trash')->where('o.state', 'preparing')
                 ->whereIn('n.entry_id', array_column($items, 'id'))->pluck('n.entry_id')->all();
-            $items = array_values(array_filter($items, fn ($row) => ! in_array($row->id, $hidden)));
+            $hidden = array_fill_keys($hidden, true);
+            $items = array_values(array_filter($items, static fn (object $row): bool => ! isset($hidden[$row->id])));
         }
         if (config('media-studio.application_files.enabled') === true) {
             $items = array_values(array_filter($items, fn (object $row): bool => ($row->source_kind ?? 'managed') === 'managed'));

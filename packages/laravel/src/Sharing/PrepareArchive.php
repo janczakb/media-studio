@@ -44,7 +44,7 @@ final class PrepareArchive implements ShouldQueue
             abort_if($raw === null, 404);
             $tenant = TenantIdentity::fromWorkspace($raw);
             $ids = json_decode($job->entries, true, 512, JSON_THROW_ON_ERROR);
-            $authorize = function () use ($access, $principal, $raw, $tenant, $lease, $job, $shares, $ids): object {
+            $authorize = function () use ($access, $principal, $raw, $tenant, $lease, $job, $shares): object {
                 abort_unless(DB::table('fms_archive_jobs')->where('id', $this->id)->where('state', 'processing')->where('lease_token', $lease)->where('expires_at', '>', now())->exists(), 409);
                 if ($job->share_id !== null) {
                     $shares->enabled();
@@ -56,9 +56,6 @@ final class PrepareArchive implements ShouldQueue
                 if ($job->share_id !== null) {
                     $permissions = app(StudioPermissions::class);
                     $permissions->authorize($permissions->actor($principal), 'shares.manage', $workspace);
-                    $roots = DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('public_id', $ids)->whereNull('trashed_at')->get()->all();
-                    $allowed = DB::table('fms_share_entries')->where('share_id', $job->share_id)->pluck('entry_id')->all();
-                    abort_unless(count($roots) === count($ids) && count($shares->accessible($workspace, $principal, $roots, $allowed)) === count($roots), 404);
                 }
 
                 return $workspace;

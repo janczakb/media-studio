@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.2 — 2026-12-03
+
+### Improved
+
+- Process workspace retirement in bounded batches of ready entries. Newly eligible parents are picked up in the same step when capacity remains.
+- Batch API usage retention by exact token, date and shard keys, and reduce repeated metadata work in search results and native rendition batches.
+- Resolve each destination path once per folder upload. Publish upload progress from incremental totals. The transfer list keeps its identity during progress updates, and pausing a transfer waiting for upload policy frees its slot without cancelling the shared request.
+- Honor bounded HTTP retry delays from Studio for browser uploads. Finish partial writes during local staging and keep validating the expected byte count and checksum.
+- Check shared archive access before opening each file while resolving the requested roots once per build. Revalidate the finished manifest before publication.
+
+### Fixed
+
+- Private and shared archive requests keep their saved job when dispatch fails. Recovery can continue with other archives during a partial outage.
+- Archive and upload staging cleanup persist their next retry time before contacting storage. A failed deletion no longer occupies the next cleanup batch while it waits to retry.
+- Presentation previews keep their loading state until the reader renders a slide or reports a slide error.
+- Search restores note excerpts, colors and audio waveform data in result cards, skips stale index projections and displays each valid asset once.
+- Move and restore reject a destination undergoing permanent removal. Share traversal also excludes folders in that state.
+
+Run the new core migration before starting release workers and schedulers.
+
 ## 0.3.1 — 2026-12-03
 
 ### Fixed

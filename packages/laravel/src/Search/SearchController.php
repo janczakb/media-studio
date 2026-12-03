@@ -60,8 +60,9 @@ final class SearchController
             abort(503, 'Search is temporarily unavailable.');
         }
         $hits = array_slice(is_array($result['hits'] ?? null) ? $result['hits'] : [], 0, 60);
-        $ids = array_values(array_filter(array_column($hits, 'id'), static fn ($id): bool => is_string($id) && preg_match('/\A[0-9A-HJKMNP-TV-Z]{26}\z/', $id) === 1));
-        $records = DB::table('fms_entries')->where('workspace_id', $scope->id)->whereNull('trashed_at')->whereIn('public_id', $ids);
+        $ids = array_values(array_unique(array_filter(array_column($hits, 'id'),
+            static fn ($id): bool => is_string($id) && preg_match('/\A[0-9A-HJKMNP-TV-Z]{26}\z/', $id) === 1)));
+        $records = DB::table('fms_entries')->where('workspace_id', $scope->id)->whereNull('trashed_at')->whereNull('purging_at')->whereIn('public_id', $ids);
         if ($options !== null) {
             $options->apply($records, $scope, $principal);
             if ($request->filled('kind')) {
@@ -71,11 +72,10 @@ final class SearchController
                 $records->where('source_kind', 'managed');
             }
         }
-        $rows = $ids === [] ? [] : $records->get();
+        $rows = $ids === [] ? [] : $records->get($options === null ? ['id', 'public_id', 'kind', 'name', 'source_kind', 'media_type', 'current_version_id', 'revision', 'trashed_at'] : SearchCards::COLUMNS);
         $visible = collect(app(SourcePolicy::class)->visible($scope, $principal, $rows))->keyBy('public_id');
-        $content = app(ContentProjection::class)->forEntries($visible);
-        $ai = app(AiProjection::class)->forEntries($visible);
-        $items = [];
+        $candidates = [];
+        $ranked = [];
         foreach ($hits as $hit) {
             if (! is_array($hit) || ! is_string($hit['id'] ?? null)) {
                 continue;
@@ -84,11 +84,23 @@ final class SearchController
             if ($row === null || (int) ($hit['revision'] ?? -1) !== (int) $row->revision || ($hit['version'] ?? null) !== $row->current_version_id) {
                 continue;
             }
+            $candidates[$row->id] = $row;
+            $ranked[] = [$row, $hit];
+        }
+        $content = app(ContentProjection::class)->forEntries($candidates);
+        $ai = app(AiProjection::class)->forEntries($candidates);
+        $items = [];
+        $seen = [];
+        foreach ($ranked as [$row, $hit]) {
+            if (isset($seen[$row->id])) {
+                continue;
+            }
             $projection = $content[$row->id] ?? null;
             $hash = ContentProjection::current($projection, $row) ? $projection->fingerprint : '';
             if (($hit['contentHash'] ?? '') !== $hash || ($hit['aiHash'] ?? '') !== ($ai[$row->id]['hash'] ?? '')) {
                 continue;
             }
+            $seen[$row->id] = true;
             if ($options !== null) {
                 $items[] = $row;
 

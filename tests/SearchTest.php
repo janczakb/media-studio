@@ -102,6 +102,31 @@ final class SearchTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_search_discards_stale_hits_before_reading_optional_projections_and_keeps_each_valid_hit_once(): void
+    {
+        $this->enable();
+        $workspace = $this->workspace();
+        $id = $this->entry($workspace, 'Versioned entry');
+        $url = $this->url($workspace, 'search').'?q=entry';
+        config(['media-studio.search.content.enabled' => true, 'media-studio.intelligence.enabled' => true]);
+        $hit = ['id' => $id, 'revision' => 1, 'version' => null];
+        Http::fake(['search.test:7700/*' => Http::sequence()
+            ->push(['hits' => [array_replace($hit, ['revision' => 0])]])
+            ->push(['hits' => [$hit, $hit]])]);
+        DB::enableQueryLog();
+        try {
+            $this->getJson($url)->assertOk()->assertJsonCount(0, 'items');
+            $queries = collect(DB::getQueryLog())->pluck('query')->implode(' ');
+        } finally {
+            DB::disableQueryLog();
+        }
+        $this->assertStringNotContainsString('fms_search_content', $queries);
+        $this->assertStringNotContainsString('fms_image_analyses', $queries);
+
+        config(['media-studio.search.content.enabled' => false, 'media-studio.intelligence.enabled' => false]);
+        $this->getJson($url)->assertOk()->assertJsonCount(1, 'items')->assertJsonPath('items.0.id', $id);
+    }
+
     public function test_service_failure_is_generic_and_does_not_fall_back_to_unrestricted_search(): void
     {
         $this->enable();

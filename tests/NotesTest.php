@@ -26,6 +26,9 @@ final class NotesTest extends TestCase
         $this->postJson($this->url($w, 'notes'), $draft)->assertCreated()->assertJsonPath('entry.id', $note['entry']['id']);
         self::assertSame(1, DB::table('fms_notes')->count());
         $this->getJson($this->url($w, 'entries'))->assertOk()->assertJsonFragment(['noteExcerpt' => 'Draft content']);
+        $this->getJson($this->url($w, 'library-search').'?q=Launch')->assertOk()
+            ->assertJsonPath('items.0.noteExcerpt', 'Draft content')
+            ->assertJsonPath('items.0.noteBackground', '#fef3c7');
         $path = $this->url($w, 'notes/'.$note['entry']['id']);
         $this->getJson($path)->assertOk()->assertJsonPath('document.content.0.content.0.text', 'Draft content');
         $this->patchJson($path, [...$draft, 'title' => 'Updated brief', 'revision' => $note['entry']['revision']])->assertOk()->assertJsonPath('entry.name', 'Updated brief');

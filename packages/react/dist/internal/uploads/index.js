@@ -10,13 +10,20 @@ function randomId() {
 
 // src/uploads/transport.ts
 var TransferHttpError = class extends Error {
-  constructor(status, message) {
+  constructor(status, message, retryAfterMs) {
     super(message);
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
     this.name = "TransferHttpError";
   }
   status;
+  retryAfterMs;
 };
+function retryDelay(value) {
+  if (!value) return void 0;
+  const delay = /^\d+$/.test(value) ? Number(value) * 1e3 : Date.parse(value) - Date.now();
+  return Number.isFinite(delay) ? Math.max(0, delay) : void 0;
+}
 function json(xhr) {
   try {
     return JSON.parse(xhr.responseText);
@@ -46,7 +53,7 @@ function createUploadTransport(options) {
     }
     const body = await response.json().catch(() => null);
     if (!response.ok)
-      throw new TransferHttpError(response.status, body?.message ?? "Upload request failed.");
+      throw new TransferHttpError(response.status, body?.message ?? "Upload request failed.", retryDelay(response.headers.get("Retry-After")));
     return body;
   }
   function xhr(url, method, body, headers, signal, progress, direct = false) {
@@ -87,7 +94,7 @@ function createUploadTransport(options) {
           reject(new TransferHttpError(x.status === 403 ? 408 : x.status, "Storage rejected the upload part."));
         } else {
           const data = json(x);
-          reject(new TransferHttpError(x.status, data?.message ?? "Upload failed."));
+          reject(new TransferHttpError(x.status, data?.message ?? "Upload failed.", retryDelay(x.getResponseHeader?.("Retry-After") ?? null)));
         }
       };
       try {
@@ -162,24 +169,36 @@ function createTransferQueue(options) {
   const records = /* @__PURE__ */ new Map(), listeners = /* @__PURE__ */ new Set(), itemListeners = /* @__PURE__ */ new Map();
   const auxiliary = /* @__PURE__ */ new Set(), policies = /* @__PURE__ */ new Map(), permits = /* @__PURE__ */ new Map();
   let retryTimer = null;
-  let ids = [], active = 0, destroyed = false, paused = false, timer = null, snapshot = { ids: [], activeCount: 0, pausedCount: 0, pendingCount: 0, isPaused: false, completedCount: 0, failedCount: 0, totalBytes: 0, loadedBytes: 0 };
+  let ids = Object.freeze([]);
+  let active = 0, destroyed = false, paused = false;
+  let timer = null;
+  const counts = {
+    queued: 0,
+    resolving: 0,
+    uploading: 0,
+    paused: 0,
+    finalizing: 0,
+    completed: 0,
+    error: 0,
+    cancelled: 0
+  };
+  let totalBytes = 0, loadedBytes = 0;
+  let snapshot = { ids, activeCount: 0, pausedCount: 0, pendingCount: 0, isPaused: false, completedCount: 0, failedCount: 0, totalBytes, loadedBytes };
   const dirty = /* @__PURE__ */ new Set();
   function publish() {
     timer = null;
-    if (destroyed)
-      return;
-    let completedCount = 0, failedCount = 0, pausedCount = 0, pendingCount = 0, totalBytes = 0, loadedBytes = 0;
-    for (const r of records.values()) {
-      if (r.item.state === "completed")
-        completedCount++;
-      if (r.item.state === "error")
-        failedCount++;
-      if (r.item.state === "paused") pausedCount++;
-      if (!terminal.has(r.item.state) && r.item.state !== "error") pendingCount++;
-      totalBytes += r.item.size;
-      loadedBytes += r.item.loaded;
-    }
-    snapshot = { ids: Object.freeze([...ids]), activeCount: active, pausedCount, pendingCount, isPaused: paused, completedCount, failedCount, totalBytes, loadedBytes };
+    if (destroyed) return;
+    snapshot = {
+      ids,
+      activeCount: active,
+      pausedCount: counts.paused,
+      pendingCount: ids.length - counts.completed - counts.cancelled - counts.error,
+      isPaused: paused,
+      completedCount: counts.completed,
+      failedCount: counts.error,
+      totalBytes,
+      loadedBytes
+    };
     for (const id of dirty)
       for (const fn of itemListeners.get(id) ?? [])
         fn();
@@ -197,17 +216,36 @@ function createTransferQueue(options) {
     } else if (!timer)
       timer = setTimeout(publish, interval);
   }
-  function change(r, patch, immediate = false) {
-    r.item = { ...r.item, ...patch };
-    notify(r.item.id, immediate);
+  function setItem(record, patch) {
+    const previous = record.item;
+    const next = { ...previous, ...patch };
+    if (previous.state !== next.state) {
+      counts[previous.state]--;
+      counts[next.state]++;
+    }
+    loadedBytes += next.loaded - previous.loaded;
+    record.item = next;
+    dirty.add(next.id);
+  }
+  function change(record, patch, immediate = false) {
+    setItem(record, patch);
+    notify(void 0, immediate);
+  }
+  function remove(id) {
+    const item = records.get(id).item;
+    counts[item.state]--;
+    totalBytes -= item.size;
+    loadedBytes -= item.loaded;
+    records.delete(id);
+    dirty.add(id);
   }
   function prune() {
+    const excess = counts.completed + counts.cancelled - retained;
+    if (excess <= 0) return;
     const finished = ids.filter((id) => terminal.has(records.get(id).item.state));
-    for (const id of finished.slice(0, Math.max(0, finished.length - retained))) {
-      records.delete(id);
-      dirty.add(id);
-    }
-    ids = ids.filter((id) => records.has(id));
+    for (const id of finished.slice(0, excess))
+      remove(id);
+    ids = Object.freeze(ids.filter((id) => records.has(id)));
   }
   function safePath(file) {
     const value = file.webkitRelativePath || file.name;
@@ -234,6 +272,56 @@ function createTransferQueue(options) {
       }
     }
     return promise;
+  }
+  function waitFor(promise, signal) {
+    return new Promise((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+      if (signal.aborted) abort();
+    });
+  }
+  async function resolveFolder(record, folders, signal) {
+    const path = record.item.relativePath.slice(0, record.item.relativePath.lastIndexOf("/"));
+    let request = folders.get(path);
+    if (!request) {
+      const controller = new AbortController();
+      auxiliary.add(controller);
+      const { workspaceId, parentId } = record.item;
+      const promise = Promise.resolve().then(() => options.transport.resolveFolders(workspaceId, parentId, [path], controller.signal));
+      const candidate = {
+        controller,
+        consumers: 0,
+        settled: false,
+        promise: promise.then((result) => {
+          const target = result.items.find((item) => item.path === path);
+          if (!target) throw new Error("Folder destination could not be resolved.");
+          return target.id;
+        }).catch((error) => {
+          if (folders.get(path) === candidate) folders.delete(path);
+          throw error;
+        }).finally(() => {
+          candidate.settled = true;
+          auxiliary.delete(controller);
+        })
+      };
+      request = candidate;
+      folders.set(path, request);
+    }
+    request.consumers++;
+    try {
+      const parentId = await waitFor(request.promise, signal);
+      signal.throwIfAborted();
+      change(record, { parentId });
+      record.folders = void 0;
+    } finally {
+      request.consumers--;
+      if (request.consumers === 0 && !request.settled) {
+        if (folders.get(path) === request) folders.delete(path);
+        request.controller.abort();
+        auxiliary.delete(request.controller);
+      }
+    }
   }
   function permit(workspace, limit, signal) {
     signal.throwIfAborted();
@@ -289,13 +377,16 @@ function createTransferQueue(options) {
         }
         if (r.attempts < retries && (error instanceof TransferHttpError && (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500))) {
           r.attempts++;
-          r.retryAt = Date.now() + Math.min(3e4, 500 * 2 ** (r.attempts - 1));
+          const backoff = Math.min(3e4, 500 * 2 ** (r.attempts - 1));
+          const serverDelay = Number.isFinite(error.retryAfterMs) ? Math.min(6e4, error.retryAfterMs ?? 0) : 0;
+          r.retryAt = Date.now() + Math.max(backoff, serverDelay);
           change(r, { state: "queued", error: null });
         } else
           change(r, { state: "error", error: error instanceof Error ? error.message : "Upload failed." });
       }).finally(() => {
         r.controller = null;
         active--;
+        if (destroyed) return;
         prune();
         notify(r.item.id, true);
         schedule();
@@ -318,19 +409,12 @@ function createTransferQueue(options) {
       return;
     const file = r.file;
     change(r, { state: "resolving", error: null });
-    const policy = await policyFor(r.item.workspaceId);
+    signal.throwIfAborted();
+    const policy = await waitFor(policyFor(r.item.workspaceId), signal);
     signal.throwIfAborted();
     if (!Number.isSafeInteger(policy.maxBytes) || !Number.isInteger(policy.maxConcurrent) || policy.maxConcurrent < 1 || !Number.isInteger(policy.maxParts) || policy.maxParts < 1)
       throw new Error("Invalid server upload policy.");
-    if (r.item.relativePath.includes("/") && !r.folderResolved) {
-      const path = r.item.relativePath.slice(0, r.item.relativePath.lastIndexOf("/"));
-      const result = await options.transport.resolveFolders(r.item.workspaceId, r.item.parentId, [path], signal);
-      const target = result.items.find((i) => i.path === path);
-      if (!target)
-        throw new Error("Folder destination could not be resolved.");
-      change(r, { parentId: target.id });
-      r.folderResolved = true;
-    }
+    if (r.folders) await resolveFolder(r, r.folders, signal);
     const chunks = r.session !== null || policy.enabled && (file.size > policy.ordinaryMaxBytes || file.size <= policy.maxBytes && (file.size >= (options.chunkThresholdBytes ?? 8 * 1024 * 1024) || policy.multipartThresholdBytes != null && file.size >= policy.multipartThresholdBytes));
     if (chunks && r.session === null && file.size > policy.maxBytes)
       throw new Error("File exceeds the chunk upload size limit.");
@@ -394,6 +478,7 @@ function createTransferQueue(options) {
     change(r, { state, error: null }, true);
     if (state === "cancelled") {
       r.file = null;
+      r.folders = void 0;
       if (r.session) {
         const controller = new AbortController();
         auxiliary.add(controller);
@@ -407,22 +492,44 @@ function createTransferQueue(options) {
       policies.delete(workspace);
     },
     enqueue(files, context) {
-      if (destroyed)
-        throw new Error("Transfer queue is destroyed.");
+      if (destroyed) throw new Error("Transfer queue is destroyed.");
       const admitted = [];
       for (const file of files) {
-        if (records.size + admitted.length >= maxFiles)
-          throw new Error("Upload queue is full.");
-        safePath(file);
-        admitted.push(file);
+        if (records.size + admitted.length >= maxFiles) throw new Error("Upload queue is full.");
+        admitted.push({ file, relativePath: safePath(file) });
       }
       const result = [];
-      for (const file of admitted) {
+      const folders = /* @__PURE__ */ new Map();
+      for (const { file, relativePath } of admitted) {
         const id = randomId();
-        records.set(id, { item: { id, name: file.name, relativePath: safePath(file), workspaceId: context.workspaceId, parentId: context.parentId, size: file.size, loaded: 0, state: paused ? "paused" : "queued", error: null }, file, controller: null, session: null, key: randomId(), generation: 0, attempts: 0, folderResolved: false, retryAt: 0 });
+        const state = paused ? "paused" : "queued";
+        const item = {
+          id,
+          name: file.name,
+          relativePath,
+          workspaceId: context.workspaceId,
+          parentId: context.parentId,
+          size: file.size,
+          loaded: 0,
+          state,
+          error: null
+        };
+        records.set(id, {
+          item,
+          file,
+          controller: null,
+          session: null,
+          key: randomId(),
+          generation: 0,
+          attempts: 0,
+          folders: relativePath.includes("/") ? folders : void 0,
+          retryAt: 0
+        });
+        counts[state]++;
+        totalBytes += file.size;
         result.push(id);
       }
-      ids = [...ids, ...result];
+      if (result.length) ids = Object.freeze([...ids, ...result]);
       notify(void 0, true);
       schedule();
       return result;
@@ -457,8 +564,7 @@ function createTransferQueue(options) {
         if (!["queued", "resolving", "uploading"].includes(r.item.state)) continue;
         r.generation++;
         r.controller?.abort();
-        r.item = { ...r.item, state: "paused", error: null };
-        dirty.add(r.item.id);
+        setItem(r, { state: "paused", error: null });
       }
       notify(void 0, true);
     },
@@ -468,8 +574,7 @@ function createTransferQueue(options) {
       for (const r of records.values()) {
         if (r.item.state !== "paused") continue;
         r.retryAt = 0;
-        r.item = { ...r.item, state: "queued" };
-        dirty.add(r.item.id);
+        setItem(r, { state: "queued" });
       }
       notify(void 0, true);
       schedule();
@@ -493,12 +598,11 @@ function createTransferQueue(options) {
       }
     },
     clearFinished() {
-      for (const id of ids)
-        if (terminal.has(records.get(id).item.state)) {
-          records.delete(id);
-          dirty.add(id);
-        }
-      ids = ids.filter((id) => records.has(id));
+      if (counts.completed + counts.cancelled === 0) return;
+      for (const id of ids) {
+        if (terminal.has(records.get(id).item.state)) remove(id);
+      }
+      ids = Object.freeze(ids.filter((id) => records.has(id)));
       notify(void 0, true);
     },
     destroy() {
@@ -518,7 +622,7 @@ function createTransferQueue(options) {
         r.file = null;
       }
       records.clear();
-      ids = [];
+      ids = Object.freeze([]);
       listeners.clear();
       itemListeners.clear();
       dirty.clear();

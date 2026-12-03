@@ -20,7 +20,8 @@ final class SourceAccess
         if ($external === []) {
             return $rows;
         }
-        $mappings = DB::table('fms_spatie_sources')->where('workspace_id', $workspace->id)->whereIn('entry_id', array_column($external, 'id'))->whereNull('missing_at')->get()->groupBy('mount_key');
+        $mappings = DB::table('fms_spatie_sources')->where('workspace_id', $workspace->id)->whereIntegerInRaw('entry_id', array_column($external, 'id'))->whereNull('missing_at')
+            ->get(['entry_id', 'mount_key', 'media_key', 'source_key'])->groupBy('mount_key');
         $visible = [];
         foreach ($mappings as $mountKey => $members) {
             $mount = SourceMount::find((string) $mountKey);

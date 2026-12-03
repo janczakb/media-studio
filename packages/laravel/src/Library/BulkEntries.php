@@ -75,7 +75,7 @@ final class BulkEntries
                     app(TrashShares::class)->remove((int) $workspace->id, DB::table('fms_entries')->whereIn('id', $ids)->select('id'));
                 } else {
                     $parents = $rows->pluck('parent_id')->filter(fn ($id): bool => $id !== null)->unique()->all();
-                    abort_if($parents !== [] && (clone $scope)->whereIn('id', $parents)->whereNull('trashed_at')->count() !== count($parents), 409, 'An original folder is unavailable.');
+                    abort_if($parents !== [] && (clone $scope)->whereIntegerInRaw('id', $parents)->where('kind', 'folder')->whereNull('trashed_at')->whereNull('purging_at')->count() !== count($parents), 409, 'An original folder is unavailable.');
                     $changes['trashed_at'] = null;
                 }
 

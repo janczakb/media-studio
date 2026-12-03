@@ -2,10 +2,16 @@ import type { Entry } from '../contracts';
 import type { TransferTransport, UploadPolicy, UploadSession } from './types';
 
 export class TransferHttpError extends Error {
-    constructor(readonly status: number, message: string) {
+    constructor(readonly status: number, message: string, readonly retryAfterMs?: number) {
         super(message);
         this.name = 'TransferHttpError';
     }
+}
+
+function retryDelay(value: string | null): number | undefined {
+    if (!value) return undefined;
+    const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+    return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
 }
 
 function json(xhr: XMLHttpRequest): unknown {
@@ -44,7 +50,7 @@ export function createUploadTransport(options: {
         }
         const body = await response.json().catch(() => null);
         if (!response.ok)
-            throw new TransferHttpError(response.status, body?.message ?? 'Upload request failed.');
+            throw new TransferHttpError(response.status, body?.message ?? 'Upload request failed.', retryDelay(response.headers.get('Retry-After')));
         return body as T;
     }
 
@@ -80,7 +86,7 @@ export function createUploadTransport(options: {
                     reject(new TransferHttpError(x.status === 403 ? 408 : x.status, 'Storage rejected the upload part.'));
                 } else {
                     const data = json(x) as { message?: string } | null;
-                    reject(new TransferHttpError(x.status, data?.message ?? 'Upload failed.'));
+                    reject(new TransferHttpError(x.status, data?.message ?? 'Upload failed.', retryDelay(x.getResponseHeader?.('Retry-After') ?? null)));
                 }
             };
             try {

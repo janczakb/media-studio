@@ -106,3 +106,5 @@ Contract tests additionally cover durable acknowledgement, failed tasks, updates
 ## Semantic and hybrid search
 
 [Continue to Semantic and hybrid search](/semantic-search#semantic-and-hybrid-search).
+
+Library search shows the same saved note excerpt, note color and current audio waveform as the library grid. Search backed by Meilisearch checks the current file revision and version before reading OCR or AI metadata and returns each valid asset once per page.

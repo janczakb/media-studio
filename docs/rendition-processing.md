@@ -190,3 +190,5 @@ php artisan media-studio:renditions:reconcile --run --workspace=01J0000000000000
 Replace the example ID with the public ID of the intended workspace. Omit the option for a shared runner.
 
 [Audio waveforms](/audio-previews) have their own command and queue. [Application Files thumbnails](/application-files-thumbnails) have their own cache and warming command.
+
+The worker reads conversion recipes once for each claimed batch and reuses the staged source across its presets. It keeps publication checks per output. The final successful output checks whether any Studio-owned work remains for that version.

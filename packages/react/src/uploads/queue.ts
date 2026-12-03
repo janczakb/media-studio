@@ -2,6 +2,13 @@ import type { Entry } from '../contracts';
 import { randomId } from '../random-id';
 import { TransferHttpError } from './transport';
 import type { TransferItem, TransferQueue, TransferSnapshot, TransferTransport, UploadPolicy, UploadSession } from './types';
+interface FolderRequest {
+    controller: AbortController;
+    promise: Promise<string>;
+    consumers: number;
+    settled: boolean;
+}
+
 interface RecordItem {
     item: TransferItem;
     file: File | null;
@@ -10,7 +17,7 @@ interface RecordItem {
     key: string;
     generation: number;
     attempts: number;
-    folderResolved: boolean;
+    folders: Map<string, FolderRequest> | undefined;
     retryAt: number;
 }
 const terminal = new Set(['completed', 'cancelled']);
@@ -37,24 +44,24 @@ export function createTransferQueue(options: {
         waiters: (() => void)[];
     }>();
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let ids: string[] = [], active = 0, destroyed = false, paused = false, timer: ReturnType<typeof setTimeout> | null = null, snapshot: TransferSnapshot = { ids: [], activeCount: 0, pausedCount: 0, pendingCount: 0, isPaused: false, completedCount: 0, failedCount: 0, totalBytes: 0, loadedBytes: 0 };
+    let ids: readonly string[] = Object.freeze([]);
+    let active = 0, destroyed = false, paused = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const counts: Record<TransferItem['state'], number> = {
+        queued: 0, resolving: 0, uploading: 0, paused: 0, finalizing: 0, completed: 0, error: 0, cancelled: 0,
+    };
+    let totalBytes = 0, loadedBytes = 0;
+    let snapshot: TransferSnapshot = { ids, activeCount: 0, pausedCount: 0, pendingCount: 0, isPaused: false, completedCount: 0, failedCount: 0, totalBytes, loadedBytes };
     const dirty = new Set<string>();
+
     function publish() {
         timer = null;
-        if (destroyed)
-            return;
-        let completedCount = 0, failedCount = 0, pausedCount = 0, pendingCount = 0, totalBytes = 0, loadedBytes = 0;
-        for (const r of records.values()) {
-            if (r.item.state === 'completed')
-                completedCount++;
-            if (r.item.state === 'error')
-                failedCount++;
-            if (r.item.state === 'paused') pausedCount++;
-            if (!terminal.has(r.item.state) && r.item.state !== 'error') pendingCount++;
-            totalBytes += r.item.size;
-            loadedBytes += r.item.loaded;
-        }
-        snapshot = { ids: Object.freeze([...ids]), activeCount: active, pausedCount, pendingCount, isPaused: paused, completedCount, failedCount, totalBytes, loadedBytes };
+        if (destroyed) return;
+        snapshot = {
+            ids, activeCount: active, pausedCount: counts.paused,
+            pendingCount: ids.length - counts.completed - counts.cancelled - counts.error,
+            isPaused: paused, completedCount: counts.completed, failedCount: counts.error, totalBytes, loadedBytes,
+        };
         for (const id of dirty)
             for (const fn of itemListeners.get(id) ?? [])
                 fn();
@@ -70,11 +77,41 @@ export function createTransferQueue(options: {
     }
     else if (!timer)
         timer = setTimeout(publish, interval); }
-    function change(r: RecordItem, patch: Partial<TransferItem>, immediate = false) { r.item = { ...r.item, ...patch }; notify(r.item.id, immediate); }
-    function prune() { const finished = ids.filter(id => terminal.has(records.get(id)!.item.state)); for (const id of finished.slice(0, Math.max(0, finished.length - retained))) {
+    function setItem(record: RecordItem, patch: Partial<TransferItem>) {
+        const previous = record.item;
+        const next = { ...previous, ...patch };
+        if (previous.state !== next.state) {
+            counts[previous.state]--;
+            counts[next.state]++;
+        }
+        loadedBytes += next.loaded - previous.loaded;
+        record.item = next;
+        dirty.add(next.id);
+    }
+
+    function change(record: RecordItem, patch: Partial<TransferItem>, immediate = false) {
+        setItem(record, patch);
+        notify(undefined, immediate);
+    }
+
+    function remove(id: string) {
+        const item = records.get(id)!.item;
+        counts[item.state]--;
+        totalBytes -= item.size;
+        loadedBytes -= item.loaded;
         records.delete(id);
         dirty.add(id);
-    } ids = ids.filter(id => records.has(id)); }
+    }
+
+    function prune() {
+        const excess = counts.completed + counts.cancelled - retained;
+        if (excess <= 0) return;
+        const finished = ids.filter(id => terminal.has(records.get(id)!.item.state));
+        for (const id of finished.slice(0, excess))
+            remove(id);
+        ids = Object.freeze(ids.filter(id => records.has(id)));
+    }
+
     function safePath(file: File) { const value = file.webkitRelativePath || file.name; if (value.length > 4096 || value.includes('\\') || value.startsWith('/') || value.split('/').some(s => !s || s === '.' || s === '..' || /[\x00-\x1f\x7f]/.test(s)))
         throw new Error('Unsafe folder upload path.'); return value; }
     function policyFor(workspace: string): Promise<UploadPolicy> { let cached = policies.get(workspace); if (cached && cached.expires > Date.now())
@@ -85,6 +122,57 @@ export function createTransferQueue(options: {
             policies.delete(key);
         }
     } return promise; }
+    function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+        return new Promise((resolve, reject) => {
+            const abort = () => reject(signal.reason);
+            signal.addEventListener('abort', abort, { once: true });
+            void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+            if (signal.aborted) abort();
+        });
+    }
+
+    async function resolveFolder(record: RecordItem, folders: Map<string, FolderRequest>, signal: AbortSignal): Promise<void> {
+        const path = record.item.relativePath.slice(0, record.item.relativePath.lastIndexOf('/'));
+        let request = folders.get(path);
+        if (!request) {
+            const controller = new AbortController();
+            auxiliary.add(controller);
+            const {workspaceId, parentId} = record.item;
+            const promise = Promise.resolve().then(() => options.transport.resolveFolders(workspaceId, parentId, [path], controller.signal));
+            const candidate: FolderRequest = {
+                controller, consumers: 0, settled: false,
+                promise: promise.then(result => {
+                    const target = result.items.find(item => item.path === path);
+                    if (!target) throw new Error('Folder destination could not be resolved.');
+                    return target.id;
+                }).catch(error => {
+                    if (folders.get(path) === candidate) folders.delete(path);
+                    throw error;
+                }).finally(() => {
+                    candidate.settled = true;
+                    auxiliary.delete(controller);
+                }),
+            };
+            request = candidate;
+            folders.set(path, request);
+        }
+
+        request.consumers++;
+        try {
+            const parentId = await waitFor(request.promise, signal);
+            signal.throwIfAborted();
+            change(record, { parentId });
+            record.folders = undefined;
+        } finally {
+            request.consumers--;
+            if (request.consumers === 0 && !request.settled) {
+                if (folders.get(path) === request) folders.delete(path);
+                request.controller.abort();
+                auxiliary.delete(request.controller);
+            }
+        }
+    }
+
     function permit(workspace: string, limit: number, signal: AbortSignal): Promise<() => void> {
         signal.throwIfAborted();
         const scope = permits.get(workspace) ?? { active: 0, waiters: [] as (() => void)[] };
@@ -144,12 +232,21 @@ export function createTransferQueue(options: {
                 }
                 if (r.attempts < retries && (error instanceof TransferHttpError && (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500))) {
                     r.attempts++;
-                    r.retryAt = Date.now() + Math.min(30000, 500 * 2 ** (r.attempts - 1));
+                    const backoff = Math.min(30000, 500 * 2 ** (r.attempts - 1));
+                    const serverDelay = Number.isFinite(error.retryAfterMs) ? Math.min(60000, error.retryAfterMs ?? 0) : 0;
+                    r.retryAt = Date.now() + Math.max(backoff, serverDelay);
                     change(r, { state: 'queued', error: null });
                 }
                 else
                     change(r, { state: 'error', error: error instanceof Error ? error.message : 'Upload failed.' });
-            }).finally(() => { r.controller = null; active--; prune(); notify(r.item.id, true); schedule(); });
+            }).finally(() => {
+                r.controller = null;
+                active--;
+                if (destroyed) return;
+                prune();
+                notify(r.item.id, true);
+                schedule();
+            });
         }
         if (retryTimer) {
             clearTimeout(retryTimer);
@@ -165,19 +262,12 @@ export function createTransferQueue(options: {
             return;
         const file = r.file;
         change(r, { state: 'resolving', error: null });
-        const policy = await policyFor(r.item.workspaceId);
+        signal.throwIfAborted();
+        const policy = await waitFor(policyFor(r.item.workspaceId), signal);
         signal.throwIfAborted();
         if (!Number.isSafeInteger(policy.maxBytes) || !Number.isInteger(policy.maxConcurrent) || policy.maxConcurrent < 1 || !Number.isInteger(policy.maxParts) || policy.maxParts < 1)
             throw new Error('Invalid server upload policy.');
-        if (r.item.relativePath.includes('/') && !r.folderResolved) {
-            const path = r.item.relativePath.slice(0, r.item.relativePath.lastIndexOf('/'));
-            const result = await options.transport.resolveFolders(r.item.workspaceId, r.item.parentId, [path], signal);
-            const target = result.items.find(i => i.path === path);
-            if (!target)
-                throw new Error('Folder destination could not be resolved.');
-            change(r, { parentId: target.id });
-            r.folderResolved = true;
-        }
+        if (r.folders) await resolveFolder(r, r.folders, signal);
         const chunks = r.session !== null || (policy.enabled && (file.size > policy.ordinaryMaxBytes
             || (file.size <= policy.maxBytes && (file.size >= (options.chunkThresholdBytes ?? 8 * 1024 * 1024)
                 || (policy.multipartThresholdBytes != null && file.size >= policy.multipartThresholdBytes)))));
@@ -236,6 +326,7 @@ export function createTransferQueue(options: {
     function control(id: string, state: 'paused' | 'cancelled') { const r = records.get(id); if (!r || terminal.has(r.item.state) || r.item.state === 'finalizing')
         return; r.generation++; r.controller?.abort(); change(r, { state, error: null }, true); if (state === 'cancelled') {
         r.file = null;
+        r.folders = undefined;
         if (r.session) {
             const controller = new AbortController();
             auxiliary.add(controller);
@@ -244,17 +335,36 @@ export function createTransferQueue(options: {
     } }
     return {
         invalidatePolicy(workspace) { policies.delete(workspace); },
-        enqueue(files, context) { if (destroyed)
-            throw new Error('Transfer queue is destroyed.'); const admitted: File[] = []; for (const file of files) {
-            if (records.size + admitted.length >= maxFiles)
-                throw new Error('Upload queue is full.');
-            safePath(file);
-            admitted.push(file);
-        } const result: string[] = []; for (const file of admitted) {
-            const id = randomId();
-            records.set(id, { item: { id, name: file.name, relativePath: safePath(file), workspaceId: context.workspaceId, parentId: context.parentId, size: file.size, loaded: 0, state: paused ? 'paused' : 'queued', error: null }, file, controller: null, session: null, key: randomId(), generation: 0, attempts: 0, folderResolved: false, retryAt: 0 });
-            result.push(id);
-        } ids = [...ids, ...result]; notify(undefined, true); schedule(); return result; },
+        enqueue(files, context) {
+            if (destroyed) throw new Error('Transfer queue is destroyed.');
+            const admitted: {file: File; relativePath: string}[] = [];
+            for (const file of files) {
+                if (records.size + admitted.length >= maxFiles) throw new Error('Upload queue is full.');
+                admitted.push({file, relativePath: safePath(file)});
+            }
+
+            const result: string[] = [];
+            const folders = new Map<string, FolderRequest>();
+            for (const {file, relativePath} of admitted) {
+                const id = randomId();
+                const state = paused ? 'paused' : 'queued';
+                const item: TransferItem = {
+                    id, name: file.name, relativePath, workspaceId: context.workspaceId, parentId: context.parentId,
+                    size: file.size, loaded: 0, state, error: null,
+                };
+                records.set(id, {
+                    item, file, controller: null, session: null, key: randomId(), generation: 0, attempts: 0,
+                    folders: relativePath.includes('/') ? folders : undefined, retryAt: 0,
+                });
+                counts[state]++;
+                totalBytes += file.size;
+                result.push(id);
+            }
+            if (result.length) ids = Object.freeze([...ids, ...result]);
+            notify(undefined, true);
+            schedule();
+            return result;
+        },
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }, getSnapshot: () => snapshot,
         subscribeItem(id, fn) { let set = itemListeners.get(id); if (!set) {
             set = new Set();
@@ -271,8 +381,7 @@ export function createTransferQueue(options: {
                 if (!['queued', 'resolving', 'uploading'].includes(r.item.state)) continue;
                 r.generation++;
                 r.controller?.abort();
-                r.item = {...r.item, state: 'paused', error: null};
-                dirty.add(r.item.id);
+                setItem(r, { state: 'paused', error: null });
             }
             notify(undefined, true);
         },
@@ -282,8 +391,7 @@ export function createTransferQueue(options: {
             for (const r of records.values()) {
                 if (r.item.state !== 'paused') continue;
                 r.retryAt = 0;
-                r.item = {...r.item, state: 'queued'};
-                dirty.add(r.item.id);
+                setItem(r, { state: 'queued' });
             }
             notify(undefined, true);
             schedule();
@@ -297,11 +405,14 @@ export function createTransferQueue(options: {
             change(r, { state: paused ? 'paused' : 'queued', error: null }, true);
             schedule();
         } },
-        clearFinished() { for (const id of ids)
-            if (terminal.has(records.get(id)!.item.state)) {
-                records.delete(id);
-                dirty.add(id);
-            } ids = ids.filter(id => records.has(id)); notify(undefined, true); },
+        clearFinished() {
+            if (counts.completed + counts.cancelled === 0) return;
+            for (const id of ids) {
+                if (terminal.has(records.get(id)!.item.state)) remove(id);
+            }
+            ids = Object.freeze(ids.filter(id => records.has(id)));
+            notify(undefined, true);
+        },
         destroy() { destroyed = true; if (timer)
             clearTimeout(timer); if (retryTimer)
             clearTimeout(retryTimer); for (const controller of auxiliary)
@@ -309,6 +420,6 @@ export function createTransferQueue(options: {
             entry.controller.abort(); policies.clear(); for (const r of records.values()) {
             r.controller?.abort();
             r.file = null;
-        } records.clear(); ids = []; listeners.clear(); itemListeners.clear(); dirty.clear(); },
+        } records.clear(); ids = Object.freeze([]); listeners.clear(); itemListeners.clear(); dirty.clear(); },
     };
 }

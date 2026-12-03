@@ -159,6 +159,27 @@ final class WorkspaceRetirementTest extends TestCase
         $this->assertDatabaseHas('fms_workspace_operations', ['id' => $blocked[10]['id'], 'dispatched_at' => null]);
     }
 
+    public function test_workspace_removal_selects_a_leaf_batch_in_one_query(): void
+    {
+        $workspace = $this->workspace('Batch');
+        for ($index = 0; $index < 7; $index++) {
+            $this->postJson($this->url($workspace, 'folders'), ['name' => 'Folder '.$index])->assertCreated();
+        }
+        $operation = $this->postJson($this->url($workspace, 'retirement'), ['confirmName' => 'Batch', 'mode' => 'delete'])
+            ->assertAccepted()->json('id');
+        DB::enableQueryLog();
+        try {
+            app(WorkspaceRetirement::class)->step($operation);
+            $selections = collect(DB::getQueryLog())->where(fn (array $query): bool => str_contains($query['query'], 'as "e"')
+                && str_contains($query['query'], 'not exists') && str_contains($query['query'], 'order by "e"."id" desc'))->count();
+        } finally {
+            DB::disableQueryLog();
+        }
+        $this->assertSame(1, $selections);
+        $this->assertDatabaseHas('fms_workspace_operations', ['id' => $operation, 'processed' => 5]);
+        $this->finish($operation);
+    }
+
     private function finish(string $id): void
     {
         for ($i = 0; $i < 30; $i++) {

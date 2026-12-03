@@ -55,7 +55,7 @@ React transport exposes `retireWorkspace`, `workspaceOperation`, and
 `retryWorkspaceOperation`. The older DELETE endpoint remains empty-workspace-only
 for compatibility; the redesigned UI uses the resumable operation endpoint.
 
-Bounds: five entries per worker step, maximum 1000 records per entry per object
+Each worker step selects up to five eligible entries in a single batch when possible. It checks again for newly eligible parents or children when capacity remains. The per-step bounds include five entries, 1000 records per entry per object
 source table, 20 old objects per cleanup pass, ten recovery admissions per minute.
 During a move, Studio streams each managed original to private target storage once
 and reads it back against the saved SHA-256 checksum and byte count before publishing.

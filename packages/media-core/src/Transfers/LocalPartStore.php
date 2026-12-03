@@ -46,8 +46,10 @@ final readonly class LocalPartStore
                     throw new InvalidArgumentException('Upload part is larger than expected.');
                 }
                 hash_update($hash, $bytes);
-                if ($bytes !== '' && fwrite($out, $bytes) !== strlen($bytes)) {
-                    throw new RuntimeException('Could not persist upload bytes.');
+                try {
+                    VerifiedStreamCopy::writeFully($out, $bytes);
+                } catch (RuntimeException $error) {
+                    throw new RuntimeException('Could not persist upload bytes.', previous: $error);
                 }
             }
             if ($size !== $expected) {

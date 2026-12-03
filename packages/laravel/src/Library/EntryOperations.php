@@ -65,7 +65,7 @@ final class EntryOperations
                 if ($operation === 'restore') {
                     abort_if($row->trashed_at === null, 409, 'This item is not in the trash.');
                     if ($row->parent_id !== null) {
-                        abort_unless(DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', $row->parent_id)->whereNull('trashed_at')->exists(), 409, 'The original folder is unavailable.');
+                        abort_unless(DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('id', $row->parent_id)->where('kind', 'folder')->whereNull('trashed_at')->whereNull('purging_at')->exists(), 409, 'The original folder is unavailable.');
                     }
                     $changes['trashed_at'] = null;
                 } else {

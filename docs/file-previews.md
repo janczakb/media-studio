@@ -34,3 +34,5 @@ export function configureReview(transport: StudioOptions['transport']): StudioOp
 Use `pdfPreview: false` or `documentPreview: false` to disable the corresponding engine per embedded instance. The [preview SDK](/image-preview-sdk) also shows how to drive zoom, panels, search and printing from your own controls.
 
 When text search finds nothing in a scanned PDF, test selecting text in the document. When playback fails, check the media codec and the authenticated delivery response in the browser. Catch up on [document thumbnail workers](/document-thumbnails) if the grid lacks thumbnails while the viewer itself works.
+
+For presentations, the loading indicator stays visible until the reader renders a slide or reports a slide error.

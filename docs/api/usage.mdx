@@ -41,4 +41,4 @@ When API access is enabled, the Laravel scheduler runs the bounded cleanup comma
 php artisan media-studio:api:prune
 ```
 
-Each run removes at most 1,000 usage partitions older than 90 days and 500 token records expired more than 90 days ago. Run Laravel's scheduler continuously. For an accumulated backlog, invoke bounded batches repeatedly rather than one unbounded delete. Application-level retention does not remove historical database backups.
+Each run removes at most 1,000 usage partitions older than 90 days and 500 token records expired more than 90 days ago. Usage partitions are selected in deterministic order and deleted in exact-key batches. Run Laravel's scheduler continuously. For an accumulated backlog, invoke bounded batches repeatedly rather than one unbounded delete. Application-level retention does not remove historical database backups.

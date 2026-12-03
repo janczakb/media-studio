@@ -186,4 +186,26 @@ final class UploadSessionsTest extends TestCase
         $this->assertDirectoryDoesNotExist(app(UploadSessions::class)->store()->directory($id));
         $this->assertDatabaseHas('fms_upload_sessions', ['public_id' => $id, 'state' => 'expired']);
     }
+
+    public function test_failed_cleanup_has_a_retry_window_and_does_not_consume_the_next_run(): void
+    {
+        $workspace = $this->workspace();
+        $first = $this->createSession($workspace, 'blocked.txt', 3)['id'];
+        $second = $this->createSession($workspace, 'healthy.txt', 3, 'chunk-test-key-000002')['id'];
+        $this->part($workspace, $first, 0, 'abc')->assertOk();
+        $this->part($workspace, $second, 0, 'def')->assertOk();
+        $staging = app(UploadSessions::class)->store()->directory($first);
+        mkdir($staging.'/obstruction');
+        DB::table('fms_upload_sessions')->whereIn('public_id', [$first, $second])->update(['expires_at' => now()->subMinute()]);
+
+        $this->artisan('media-studio:uploads:prune', ['--limit' => 1])->assertFailed();
+        $this->assertDatabaseHas('fms_upload_sessions', ['public_id' => $first, 'state' => 'expired', 'cleaned_at' => null]);
+        $this->artisan('media-studio:uploads:prune', ['--limit' => 1])->assertSuccessful();
+        $this->assertDirectoryDoesNotExist(app(UploadSessions::class)->store()->directory($second));
+        File::deleteDirectory($staging.'/obstruction');
+        $this->travel(5)->minutes();
+        $this->artisan('media-studio:uploads:prune', ['--limit' => 1])->assertSuccessful();
+        $this->assertDirectoryDoesNotExist($staging);
+        $this->assertDatabaseHas('fms_upload_sessions', ['public_id' => $first, 'next_cleanup_at' => null]);
+    }
 }

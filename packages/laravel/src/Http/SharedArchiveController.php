@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace UseFlex\MediaStudio\Http;
 
-use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
@@ -12,7 +11,7 @@ use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
 use UseFlex\MediaStudio\Delivery\DeliveryResource;
 use UseFlex\MediaStudio\Sharing\ArchiveDownload;
-use UseFlex\MediaStudio\Sharing\PrepareArchive;
+use UseFlex\MediaStudio\Sharing\DispatchArchive;
 use UseFlex\MediaStudio\Sharing\Shares;
 
 final class SharedArchiveController
@@ -54,14 +53,7 @@ final class SharedArchiveController
                 'expires_at' => now()->addHours(max(1, min(168, (int) config('media-studio.downloads.background_ttl_hours', 24)))),
                 'created_at' => now(), 'updated_at' => now()]);
         });
-        $job = new PrepareArchive($id);
-        $job->onConnection(config('media-studio.downloads.connection'))->onQueue(config('media-studio.downloads.queue'));
-        try {
-            app(Dispatcher::class)->dispatch($job);
-        } catch (\Throwable $error) {
-            DB::table('fms_archive_jobs')->where('id', $id)->where('state', 'queued')->update(['state' => 'failed', 'updated_at' => now()]);
-            throw $error;
-        }
+        app(DispatchArchive::class)->submit($id);
         $url = route('media-studio.shared.archive-status', ['token' => $token, 'job' => $id]);
 
         $response = $request->expectsJson() ? response()->json(['id' => $id, 'statusUrl' => $url], 202) : redirect($url);

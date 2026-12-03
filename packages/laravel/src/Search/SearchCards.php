@@ -16,6 +16,7 @@ final readonly class SearchCards
         'media_type', 'mime_type', 'size_bytes', 'current_version_id', 'created_at', 'updated_at',
         'revision', 'trashed_at', 'width', 'height', 'thumbnail_state', 'thumbnail_version_id',
         'thumbnail_key', 'preview_state', 'preview_version_id', 'preview_key',
+        'note_excerpt', 'note_background', 'audio_waveform', 'audio_waveform_version',
     ];
 
     public function __construct(private Entries $entries, private SourcePolicy $sources) {}
@@ -25,7 +26,7 @@ final readonly class SearchCards
         $parentIds = array_values(array_unique(array_filter(array_column($rows, 'parent_id'))));
         $parents = $parentIds === [] ? [] : $this->sources->visible($workspace, $principal,
             DB::table('fms_entries')->where('workspace_id', $workspace->id)->whereIn('id', $parentIds)
-                ->where('kind', 'folder')->whereNull('trashed_at')->get(['id', 'name', 'source_kind'])
+                ->where('kind', 'folder')->whereNull('trashed_at')->whereNull('purging_at')->get(['id', 'name', 'source_kind'])
         );
         $names = array_column($parents, 'name', 'id');
 

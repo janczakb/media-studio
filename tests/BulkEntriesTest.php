@@ -180,4 +180,20 @@ final class BulkEntriesTest extends TestCase
         $this->assertCount(1, array_filter($queries, fn (array $query): bool => str_starts_with($query['query'], 'insert into "fms_navigation_changes"')));
         $this->assertSame(BulkEntries::MAX_ITEMS, DB::table('fms_entries')->whereIn('public_id', $ids)->where('revision', 2)->count());
     }
+
+    public function test_a_folder_under_permanent_removal_cannot_receive_moved_or_restored_files(): void
+    {
+        $workspace = $this->workspace();
+        $folder = $this->folder($workspace, 'Original folder');
+        $inside = $this->file($workspace, 'trashed.txt', $folder);
+        $outside = $this->file($workspace, 'outside.txt');
+        $bulk = $this->url($workspace, 'entries/bulk');
+        $this->postJson($bulk, ['operation' => 'trash', 'items' => $this->items([$inside])])->assertOk();
+        DB::table('fms_entries')->where('public_id', $folder)->update(['purging_at' => now()]);
+
+        $this->postJson($bulk, ['operation' => 'restore', 'items' => $this->items([$inside], 2)])->assertConflict();
+        $this->postJson($bulk, ['operation' => 'move', 'parent' => $folder, 'items' => $this->items([$outside])])->assertConflict();
+        $this->assertDatabaseHas('fms_entries', ['public_id' => $inside, 'revision' => 2]);
+        $this->assertDatabaseHas('fms_entries', ['public_id' => $outside, 'revision' => 1, 'parent_id' => null]);
+    }
 }

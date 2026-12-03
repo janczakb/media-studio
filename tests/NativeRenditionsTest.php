@@ -106,7 +106,16 @@ final class NativeRenditionsTest extends TestCase
         Bus::assertDispatchedTimes(GenerateThumbnail::class, 1);
         config()->set('media-studio.processing.renditions.thumbnail-v1.width', 99);
         config()->set('media-studio.processing.preview.preset', 'new-preview-v2');
-        Bus::dispatched(GenerateThumbnail::class)->first()->handle(app(ThumbnailProcessor::class));
+        DB::enableQueryLog();
+        try {
+            Bus::dispatched(GenerateThumbnail::class)->first()->handle(app(ThumbnailProcessor::class));
+            $completionChecks = collect(DB::getQueryLog())->filter(fn (array $query): bool => str_contains($query['query'], 'exists(select * from "fms_renditions"')
+                && $query['bindings'] === [$file['versionId'], true, 'queued', 'processing', 'failed'])->count();
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        $this->assertSame(1, $completionChecks);
         $rows = DB::table('fms_renditions')->get()->keyBy('preset');
         $this->assertCount(4, $rows);
         $this->assertSame([160, 160], [(int) $rows['thumbnail-v1']->width, (int) $rows['thumbnail-v1']->height]);
@@ -562,11 +571,11 @@ final class CountingRenditionDisk extends FilesystemAdapter
 
         return parent::writeStream($path, $resource, $options);
     }
+
     public function delete($paths)
     {
         return ! $this->denyDelete && parent::delete($paths);
     }
-
 }
 
 final class RenditionTestPost extends Model {}

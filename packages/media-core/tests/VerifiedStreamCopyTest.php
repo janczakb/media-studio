@@ -42,4 +42,64 @@ final class VerifiedStreamCopyTest extends TestCase
             fclose($output);
         }
     }
+
+    public function test_copy_finishes_short_writes_without_losing_bytes(): void
+    {
+        stream_wrapper_register('fms-short-write', ShortWriteFixture::class);
+        $input = fopen('php://temp', 'w+b');
+        $output = fopen('fms-short-write://fixture', 'wb');
+        ShortWriteFixture::$bytes = '';
+        ShortWriteFixture::$steps = [2, 0, 3];
+        fwrite($input, 'hello');
+        rewind($input);
+        try {
+            VerifiedStreamCopy::copy($input, $output, 5, hash('sha256', 'hello'));
+            self::assertSame('hello', ShortWriteFixture::$bytes);
+        } finally {
+            fclose($input);
+            fclose($output);
+            stream_wrapper_unregister('fms-short-write');
+        }
+    }
+
+    public function test_zero_progress_aborts_the_copy(): void
+    {
+        stream_wrapper_register('fms-short-write', ShortWriteFixture::class);
+        $output = fopen('fms-short-write://fixture', 'wb');
+        ShortWriteFixture::$steps = [0];
+        $this->expectExceptionMessage('source_unavailable');
+        try {
+            VerifiedStreamCopy::writeFully($output, 'sample');
+        } finally {
+            fclose($output);
+            stream_wrapper_unregister('fms-short-write');
+        }
+    }
+}
+
+final class ShortWriteFixture
+{
+    public mixed $context;
+
+    public static array $steps = [];
+
+    public static string $bytes = '';
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
+    {
+        return true;
+    }
+
+    public function stream_write(string $bytes): int
+    {
+        $limit = min(strlen($bytes), array_shift(self::$steps) ?? strlen($bytes));
+        self::$bytes .= substr($bytes, 0, $limit);
+
+        return $limit;
+    }
+
+    public function stream_flush(): bool
+    {
+        return true;
+    }
 }

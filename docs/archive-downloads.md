@@ -15,7 +15,7 @@ Archives are streamed without storing a complete copy on the server. The default
 
 ## Prepare an archive in the background
 
-For signed-in Studio users, the optional background mode prepares a private ZIP and shows its status in the library. Ready archives can be downloaded more than once until they expire. If the selection or access changes, prepare a new archive.
+For signed-in Studio users, the optional background mode prepares a private ZIP and shows its status in the library. Ready archives can be downloaded more than once until they expire. If the selection or access changes, prepare a new archive. A queue outage can leave a newly accepted archive in **Queued**. Scheduled recovery submits it again after five minutes. Cleanup of expired ZIPs also waits five minutes before retrying a failed storage deletion.
 
 ```php
 'downloads' => [

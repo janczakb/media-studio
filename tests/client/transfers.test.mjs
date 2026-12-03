@@ -188,3 +188,125 @@ test('cancelling a waiting transfer still lets the next transfer acquire the wor
         q.destroy();
     }
 });
+
+test('progress-only publications reuse the queue IDs and maintain exact aggregate bytes', async () => {
+    let report;
+    let finish;
+    const completion = new Promise(resolve => { finish = resolve; });
+    const queue = createTransferQueue({ progressIntervalMs: 16, transport: transport({
+        ordinary: async (_workspace, _parent, _file, _key, _signal, progress) => {
+            report = progress;
+            return completion;
+        },
+    }) });
+    try {
+        queue.enqueue([new File(['data'], 'sample.txt')], {workspaceId: 'one', parentId: null});
+        await until(() => typeof report === 'function');
+        const ids = queue.getSnapshot().ids;
+        report(3);
+        await until(() => queue.getSnapshot().loadedBytes === 3);
+        assert.equal(queue.getSnapshot().ids, ids);
+        assert.equal(queue.getSnapshot().pendingCount, 1);
+        finish(entry);
+        await until(() => queue.getSnapshot().completedCount === 1);
+        assert.equal(queue.getSnapshot().loadedBytes, 4);
+        queue.clearFinished();
+        assert.equal(queue.getSnapshot().totalBytes, 0);
+        assert.equal(queue.getSnapshot().loadedBytes, 0);
+    } finally {
+        queue.destroy();
+    }
+});
+
+test('a paused transfer releases its slot without aborting a shared policy request', async () => {
+    let resolvePolicy;
+    let policyCalls = 0;
+    const slowPolicy = new Promise(resolve => { resolvePolicy = resolve; });
+    const queue = createTransferQueue({ concurrency: 1, transport: transport({
+        policy: async workspace => {
+            policyCalls++;
+            return workspace === 'slow' ? slowPolicy : policy;
+        },
+    }) });
+    try {
+        const [first] = queue.enqueue([new File(['a'], 'first.txt')], {workspaceId: 'slow', parentId: null});
+        const [second] = queue.enqueue([new File(['b'], 'second.txt')], {workspaceId: 'fast', parentId: null});
+        await until(() => policyCalls === 1);
+        queue.pause(first);
+        await until(() => queue.getItem(second)?.state === 'completed');
+        resolvePolicy(policy);
+        queue.resume(first);
+        await until(() => queue.getItem(first)?.state === 'completed');
+        assert.equal(policyCalls, 2);
+    } finally {
+        queue.destroy();
+    }
+});
+
+test('upload retries respect a bounded server Retry-After delay', async () => {
+    let attempts = 0;
+    const queue = createTransferQueue({ transport: transport({
+        ordinary: async () => {
+            if (attempts++ === 0) throw new TransferHttpError(429, 'Busy', 850);
+            return entry;
+        },
+    }) });
+    try {
+        const started = Date.now();
+        const [id] = queue.enqueue([new File(['a'], 'rate-limited.txt')], {workspaceId: 'one', parentId: null});
+        await until(() => queue.getItem(id)?.state === 'completed');
+        assert.equal(attempts, 2);
+        assert.ok(Date.now() - started >= 850);
+    } finally {
+        queue.destroy();
+    }
+});
+
+test('files in one folder upload share a destination without sharing their cancellation', async () => {
+    function file(name) {
+        const value = new File(['data'], name);
+        Object.defineProperty(value, 'webkitRelativePath', {value: 'Launch/Images/' + name});
+        return value;
+    }
+    let resolveFolders;
+    const pending = new Promise(resolve => { resolveFolders = resolve; });
+    const requests = [];
+    const uploaded = [];
+    const q = createTransferQueue({ concurrency: 3, transport: transport({
+        resolveFolders: async (workspace, parent, paths, signal) => {
+            requests.push({workspace, parent, paths, signal});
+            return pending;
+        },
+        ordinary: async (_workspace, parent, value) => {
+            uploaded.push([parent, value.name]);
+            return entry;
+        },
+    }) });
+    try {
+        const ids = q.enqueue(['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(file), {workspaceId: 'one', parentId: 'root'});
+        await until(() => requests.length === 1);
+        q.cancel(ids[0]);
+        assert.equal(requests[0].signal.aborted, false);
+        resolveFolders({items: [{path: 'Launch/Images', id: 'target'}]});
+        await until(() => q.getSnapshot().completedCount === 3);
+        assert.equal(requests.length, 1);
+        assert.deepEqual(uploaded.map(pair => pair.join('/')).sort(), ['target/b.txt', 'target/c.txt', 'target/d.txt']);
+
+        const [separate] = q.enqueue([file('another.txt')], {workspaceId: 'one', parentId: 'root'});
+        await until(() => q.getItem(separate)?.state === 'completed');
+        assert.equal(requests.length, 2);
+    } finally {
+        q.destroy();
+    }
+});
+
+test('Studio upload transport forwards HTTP Retry-After to the queue', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({message: 'Busy'}, {status: 429, headers: {'Retry-After': '2'}});
+    try {
+        const studio = createUploadTransport({baseUrl: 'https://studio.example'});
+        await assert.rejects(studio.policy('demo', new AbortController().signal), {status: 429, retryAfterMs: 2000});
+    } finally {
+        globalThis.fetch = original;
+    }
+});

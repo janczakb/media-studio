@@ -36,11 +36,20 @@ before(async()=>{
   browser.on("page",page=>page.setDefaultTimeout(8000));
 });
 after(async()=>{await browser?.close();await new Promise(resolve=>server.close(resolve));});
-async function open(page,{source='/file.docx',size=documentBytes.length,disabled=false,settings={},extension='docx',menu=true,pdfSettings=undefined,fileName=undefined,audioWaveform=undefined,openPreview=true}={}){
+async function open(page,{source='/file.docx',size=documentBytes.length,disabled=false,settings={},extension='docx',menu=true,pdfSettings=undefined,fileName=undefined,audioWaveform=undefined,openPreview=true,holdSlides=false}={}){
   await page.goto(origin);
-  await page.evaluate(async({source,size,disabled,settings,extension,menu,pdfSettings,fileName,audioWaveform})=>{
+  await page.evaluate(async({source,size,disabled,settings,extension,menu,pdfSettings,fileName,audioWaveform,holdSlides})=>{
     const RealWorker=window.Worker;window.liveOfficeWorkers=0;
-    window.Worker=class extends RealWorker{constructor(...args){super(...args);this.alive=true;window.liveOfficeWorkers++;}terminate(){if(this.alive){this.alive=false;window.liveOfficeWorkers--;}super.terminate();}};
+    const slideGate=holdSlides?new Promise(resolve=>{window.releaseOfficeSlides=resolve;}):null;
+    window.Worker=class extends RealWorker{
+      constructor(...args){super(...args);this.alive=true;window.liveOfficeWorkers++;}
+      postMessage(message,...args){
+        if(slideGate&&message.method==='pptx.slide'){
+          void slideGate.then(()=>{if(this.alive)super.postMessage(message,...args);});
+        }else super.postMessage(message,...args);
+      }
+      terminate(){if(this.alive){this.alive=false;window.liveOfficeWorkers--;}super.terminate();}
+    };
     const {mountMediaStudio}=await import('/studio.js');
     const entry={id:'doc1',name:fileName??'Office Preview.'+extension,kind:'file',mediaType:extension==='mp3'?'audio':'document',audioWaveform,mimeType:extension==='mp3'?'audio/mpeg':extension==='docx'?'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'application/octet-stream',size,versionId:'v1',revision:1,updatedAt:'2026-11-10T00:00:00Z',trashedAt:null};
     window.instance=mountMediaStudio(document.querySelector('#studio'),{pdfPreview:pdfSettings,previewMenu:menu?entry=>[{id:'custom',label:'Custom '+entry.name,onPress:()=>{window.customPreviewAction=entry.id;}}]:false,documentPreview:disabled?false:{timeoutMs:5000,...settings},transport:{
@@ -50,7 +59,7 @@ async function open(page,{source='/file.docx',size=documentBytes.length,disabled
       async details(){return {...entry,metadata:{},parentId:null};},
       async createFolder(){},async upload(){},contentUrl(){return source;},
     }});
-  },{source,size,disabled,settings,extension,menu,pdfSettings,fileName,audioWaveform});
+  },{source,size,disabled,settings,extension,menu,pdfSettings,fileName,audioWaveform,holdSlides});
   await expect(page.getByRole('button',{name:'Preview: '+(fileName??'Office Preview.'+extension),exact:true})).toBeVisible();
   if(!openPreview)return;
   await page.getByRole('button',{name:'Preview: '+(fileName??'Office Preview.'+extension),exact:true}).click();
@@ -169,6 +178,20 @@ test('TXT opens through the p10node reader and preserves literal markup',async()
   }finally{await page.close();}
 });
 
+test('presentation remains busy while its first slide is only a placeholder', async () => {
+  const page = await browser.newPage();
+  try {
+    await open(page, {source:'/samples/sample.odp', extension:'odp', size:extraDocuments.get('/samples/sample.odp').length, holdSlides:true});
+    const office = page.locator('.fms-office-preview');
+    await expect(office.locator('.de-slide').first()).toBeVisible();
+    await expect(office.locator('.de-slide-inner')).toHaveCount(0);
+    await expect(office).toHaveAttribute('aria-busy', 'true');
+    await page.evaluate(() => window.releaseOfficeSlides());
+    await expect(office.locator('.de-slide-inner').first()).toBeVisible();
+    await expect(office).toHaveAttribute('aria-busy', 'false');
+  } finally {await page.close();}
+});
+
 for(const extension of formats)test('real upstream '+extension+' sample opens read-only with the loading bar completing',async()=>{
   const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   try {
@@ -177,6 +200,10 @@ for(const extension of formats)test('real upstream '+extension+' sample opens re
     await expect(page.locator('.fms-office-preview')).toHaveAttribute('aria-busy','false',{timeout:15000});
     const surface=page.locator('.fms-office-host .de-page,.fms-office-host .de-slide,.fms-office-host .de-cell');
     await expect(surface.first()).toBeVisible();
+    if (['pptx','ppt','key','odp'].includes(extension)) {
+      // Readiness must follow the actual slide model, even if its layout shell appeared first.
+      assert.ok(await page.locator('.fms-office-host .de-slide-inner').count() > 0);
+    }
     assert.ok((await page.locator('.fms-office-host .de-root').innerText()).trim().length>15);
     assert.equal(await page.locator('.fms-office-host [contenteditable=true]').count(),0);
     if(extension==='pages'||extension==='md')await page.screenshot({path:'/tmp/flex-office-'+extension+'.png'});

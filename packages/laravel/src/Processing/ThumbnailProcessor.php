@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace UseFlex\MediaStudio\Processing;
 
+use DateTimeInterface;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
-use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -20,7 +20,6 @@ use UseFlex\MediaCore\Images\ImagickImageRenderer;
 use UseFlex\MediaCore\Storage\StreamObjectStore;
 use UseFlex\MediaCore\Storage\VerifiedStreamCopy;
 use UseFlex\MediaCore\Video\VideoRenderer;
-use UseFlex\MediaStudio\Access\SourcePolicy;
 use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Activity\ActivityLog;
 use UseFlex\MediaStudio\Audio\AudioWaveforms;
@@ -216,8 +215,7 @@ final class ThumbnailProcessor
         bool $throwPermanentFailures = true,
         ?RenditionExecution $execution = null,
         bool $fromQueue = false,
-    ): void
-    {
+    ): void {
         $workspace = app(WorkspaceAccess::class)->resolveForWorker($principal, $workspaceId, $tenant, write: true, operation: 'files.process');
         $version = DB::table('fms_asset_versions as v')->join('fms_entries as e', 'e.id', '=', 'v.entry_id')
             ->where('v.id', $versionId)->where('e.workspace_id', $workspace->id)->whereNull('e.trashed_at')
@@ -277,6 +275,14 @@ final class ThumbnailProcessor
         if ($claimedRows === []) {
             return;
         }
+        $recipes = $recipeErrors = [];
+        foreach ($claimedRows as $row) {
+            try {
+                $recipes[$row->id] = $this->recipe($row);
+            } catch (Throwable $error) {
+                $recipeErrors[$row->id] = $error;
+            }
+        }
         $input = null;
         $image = null;
         $sourceError = null;
@@ -293,8 +299,7 @@ final class ThumbnailProcessor
             }
             $documentLimit = null;
             if ($isDocument) {
-                foreach ($claimedRows as $row) {
-                    $recipe = json_decode($row->replacement_recipe ?? $row->recipe ?? '{}', true);
+                foreach ($recipes as $recipe) {
                     $documentLimit = max($documentLimit ?? 0, min(268435456, (int) ($recipe['max_source_bytes'] ?? 0)));
                 }
             }
@@ -304,7 +309,7 @@ final class ThumbnailProcessor
                 $renderer = app(VideoRenderer::class);
             } elseif (! $isDocument) {
                 $renderer = match (config('media-studio.processing.native.driver', 'auto')) {
-                    'auto' => $this->autoRenderer($version->mime_type, $claimedRows),
+                    'auto' => $this->autoRenderer($version->mime_type, $recipes),
                     'gd' => app(GdImageRenderer::class),
                     'imagick' => app(ImagickImageRenderer::class),
                     default => throw new RuntimeException('encoder_unavailable'),
@@ -326,7 +331,10 @@ final class ThumbnailProcessor
             $thumbnailKey = null;
             foreach ($claimedRows as $row) {
                 try {
-                    $recipe = $this->recipe($row);
+                    if (! isset($recipes[$row->id])) {
+                        continue;
+                    }
+                    $recipe = $recipes[$row->id];
                     $sizes[$row->id] = [$recipe['quality'], max($recipe['width'], $recipe['height'])];
                     if ($deduplicate && ($recipe['deduplicate'] ?? true)) {
                         $reuseKeys[$row->id] = $this->imageReuseKey($row->preset, $recipe, $sourceDimensions, $workspace, $version);
@@ -345,6 +353,7 @@ final class ThumbnailProcessor
             usort($claimedRows, static fn (object $a, object $b): int => $priority($b) <=> $priority($a));
         }
         $encodedVariants = [];
+        $lastRowId = $claimedRows[array_key_last($claimedRows)]->id;
         try {
             foreach ($claimedRows as $row) {
                 $token = $row->lease_token;
@@ -356,10 +365,13 @@ final class ThumbnailProcessor
                 $published = false;
                 $stagedId = null;
                 try {
+                    if (isset($recipeErrors[$row->id])) {
+                        throw $recipeErrors[$row->id];
+                    }
                     if ($sourceError !== null) {
                         throw $sourceError;
                     }
-                    $recipe = $this->recipe($row);
+                    $recipe = $recipes[$row->id];
                     $diskName = $this->destinationDisk($recipe, $workspace, $version);
                     $disk = Storage::disk($diskName);
                     $reuseKey = $reuseKeys[$row->id] ?? null;
@@ -409,7 +421,7 @@ final class ThumbnailProcessor
                         app(RenditionSource::class)->verify($freshWorkspace, $principal, $version);
                     }
                     $targetRoot = $workspace->storage_root;
-                    $published = DB::transaction(function () use ($principal, $workspaceId, $tenant, $version, $versionId, $row, $query, $token, $key, $mime, $size, $sha, $dimensions, $sourceDimensions, $diskName, $stagedId, $targetRoot): bool {
+                    $published = DB::transaction(function () use ($principal, $workspaceId, $tenant, $version, $versionId, $row, $query, $token, $key, $mime, $size, $sha, $dimensions, $sourceDimensions, $diskName, $stagedId, $targetRoot, $lastRowId): bool {
                         $workspace = app(WorkspaceAccess::class)->resolveForWorker($principal, $workspaceId, $tenant, write: true, lock: true, operation: 'files.process');
                         if ($workspace->storage_root !== $targetRoot) {
                             throw new RuntimeException('rendition_storage_changed');
@@ -450,9 +462,8 @@ final class ThumbnailProcessor
                             || $sourceDimensions['height'] !== (int) $current->height)) {
                             DB::table('fms_entries')->where('id', $current->id)->update($sourceDimensions);
                         }
-                        $unfinished = DB::table('fms_renditions')->where('version_id', $versionId)->where('owned', true)
-                            ->whereIn('state', ['queued', 'processing', 'failed'])->exists();
-                        if (! $unfinished) {
+                        if ($row->id === $lastRowId && ! DB::table('fms_renditions')->where('version_id', $versionId)
+                            ->where('owned', true)->whereIn('state', ['queued', 'processing', 'failed'])->exists()) {
                             app(OriginalRetention::class)->promote($workspace, $current, $version);
                             app(ActivityLog::class)->record($workspace, $principal, $current, 'processed', $versionId);
                         }
@@ -545,7 +556,7 @@ final class ThumbnailProcessor
             } else {
                 $raster = $generator->rasterize($path, $recipe);
                 $this->checkDocumentRaster($raster, $recipe['max_raster_bytes']);
-                $renderer = $this->autoRenderer('image/png', [$row]);
+                $renderer = $this->autoRenderer('image/png', [$recipe]);
                 $image = $renderer->open(stream_get_meta_data($raster)['uri'], 16777216);
                 $output = tmpfile();
                 if (! is_resource($output)) {
@@ -638,7 +649,7 @@ final class ThumbnailProcessor
         return hash('sha256', json_encode([$geometry, $recipe, $disk], JSON_THROW_ON_ERROR));
     }
 
-    private function autoRenderer(string $mimeType, array $rows): GdImageRenderer|ImagickImageRenderer
+    private function autoRenderer(string $mimeType, array $recipes): GdImageRenderer|ImagickImageRenderer
     {
         if (! extension_loaded('gd')) {
             return app(ImagickImageRenderer::class);
@@ -654,9 +665,8 @@ final class ThumbnailProcessor
 
         $formats = [$inputFormat];
         $preserveMetadata = false;
-        foreach ($rows as $row) {
-            $recipe = json_decode($row->replacement_recipe ?? $row->recipe ?? '{}', true);
-            $formats[] = $recipe['format'] ?? ImagePresets::configured()[$row->preset]->recipe['format'] ?? 'webp';
+        foreach ($recipes as $recipe) {
+            $formats[] = $recipe['format'] ?? 'webp';
             $preserveMetadata = $preserveMetadata || ($recipe['strip_metadata'] ?? true) === false;
         }
         $formats = array_unique($formats);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace UseFlex\MediaStudio\Tests;
 
 use Illuminate\Auth\GenericUser;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
@@ -1084,9 +1085,52 @@ final class SharingTest extends TestCase
             'file' => UploadedFile::fake()->image($name, 32, 24), 'parent' => $parent,
         ])->assertCreated()->json('id');
     }
+
+    public function test_archive_admission_returns_saved_job_when_dispatch_fails(): void
+    {
+        config(['media-studio.downloads.background_enabled' => true]);
+        $workspace = $this->workspace();
+        $file = $this->file($workspace, 'queued-after-outage.png');
+        $dispatch = $this->mock(Dispatcher::class);
+        $dispatch->shouldReceive('dispatch')->once()->andThrow(new \RuntimeException('Queue unavailable'));
+
+        $id = $this->postJson($this->url($workspace, 'archive-jobs'), ['entries' => [$file]])
+            ->assertAccepted()->assertJsonPath('state', 'queued')->json('id');
+        $this->travel(6)->minutes();
+        $dispatch->shouldReceive('dispatch')->once()->withArgs(fn (PrepareArchive $job): bool => $job->id === $id)->andReturnNull();
+        $this->artisan('media-studio:recover-archives')->assertSuccessful();
+        $this->assertDatabaseHas('fms_archive_jobs', ['id' => $id, 'state' => 'queued']);
+    }
+
+    public function test_failed_archive_cleanup_does_not_block_the_next_expired_record(): void
+    {
+        config(['media-studio.downloads.background_enabled' => true, 'media-studio.downloads.background_disk' => 'studio-test']);
+        $workspace = $this->workspace();
+        $file = $this->file($workspace, 'archive-cleanup.png');
+        $url = $this->url($workspace, 'archive-jobs');
+        $first = $this->postJson($url, ['entries' => [$file]])->assertAccepted()->json('id');
+        $second = $this->postJson($url, ['entries' => [$file]])->assertAccepted()->json('id');
+        DB::table('fms_archive_jobs')->where('id', $first)->update(['expires_at' => now()->subMinutes(2)]);
+        DB::table('fms_archive_jobs')->where('id', $second)->update(['expires_at' => now()->subMinute()]);
+        $key = DB::table('fms_archive_jobs')->where('id', $first)->value('object_key');
+        $disk = Storage::disk('studio-test');
+        $wrapper = \Mockery::mock($disk);
+        $wrapper->shouldReceive('delete')->with($key)->once()->andThrow(new \RuntimeException('Storage offline'));
+        Storage::set('studio-test', $wrapper);
+
+        $this->artisan('media-studio:prune-archives', ['--limit' => 1])->assertFailed();
+        $disk->assertExists($key);
+        Storage::set('studio-test', $disk);
+        $this->artisan('media-studio:prune-archives', ['--limit' => 1])->assertSuccessful();
+        $this->assertDatabaseMissing('fms_archive_jobs', ['id' => $second]);
+        $this->assertDatabaseHas('fms_archive_jobs', ['id' => $first]);
+        $this->travel(5)->minutes();
+        $this->artisan('media-studio:prune-archives', ['--limit' => 1])->assertSuccessful();
+        $this->assertDatabaseMissing('fms_archive_jobs', ['id' => $first]);
+        $disk->assertMissing($key);
+    }
 }
 
-/** A local, mutable source for permission and fingerprint regression tests. */
 final class SharingSourceFixture extends Model
 {
     protected $table = 'source_media';

@@ -136,4 +136,34 @@ final class ApiAccessTest extends TestCase
         $this->travelBack();
         $this->artisan('media-studio:api:prune')->assertSuccessful();
     }
+
+    public function test_api_retention_deletes_one_thousand_exact_shards_with_bounded_queries(): void
+    {
+        $workspace = $this->workspace();
+        $this->issue($workspace);
+        $this->issue($workspace);
+        $tokens = DB::table('fms_api_tokens')->orderBy('id')->pluck('id')->all();
+        $rows = [];
+        foreach ($tokens as $token) {
+            for ($day = 91; $day < 123; $day++) {
+                for ($shard = 0; $shard < 16; $shard++) {
+                    $rows[] = ['token_id' => $token, 'day' => now('UTC')->subDays($day)->toDateString(), 'shard' => $shard];
+                }
+            }
+        }
+        foreach (array_chunk($rows, 100) as $batch) {
+            DB::table('fms_api_usage')->insert($batch);
+        }
+        DB::table('fms_api_usage')->insert(['token_id' => $tokens[0], 'day' => now('UTC')->toDateString(), 'shard' => 1]);
+        DB::enableQueryLog();
+        try {
+            $this->artisan('media-studio:api:prune')->assertSuccessful();
+            $deletes = collect(DB::getQueryLog())->filter(fn (array $query): bool => str_contains($query['query'], 'delete from "fms_api_usage"'))->count();
+        } finally {
+            DB::disableQueryLog();
+        }
+        $this->assertSame(10, $deletes);
+        $this->assertDatabaseCount('fms_api_usage', 25);
+        $this->assertDatabaseHas('fms_api_usage', ['token_id' => $tokens[0], 'day' => now('UTC')->toDateString(), 'shard' => 1]);
+    }
 }

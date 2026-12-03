@@ -17,7 +17,7 @@ final class Entries
             return null;
         }
 
-        $row = DB::table('fms_entries')->where('workspace_id', $workspaceId)->where('public_id', $publicId)->where('kind', 'folder')->whereNull('trashed_at')->first(['id', 'source_kind']);
+        $row = DB::table('fms_entries')->where('workspace_id', $workspaceId)->where('public_id', $publicId)->where('kind', 'folder')->whereNull('trashed_at')->first(['id', 'source_kind', 'purging_at']);
         abort_if($row === null, 404);
         if ($write) {
             app(SourcePolicy::class)->managed($row);

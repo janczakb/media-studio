@@ -5,6 +5,10 @@ description: "Run session cleanup and recover interrupted ordinary writes."
 
 Studio tracks ordinary upload receipts and resumable sessions separately. Use the recovery workflow that matches the type of transfer.
 
+Files in the same folder upload reuse the resolved destination for each path.
+Pausing one file leaves the destination request available to other files using
+it. A separate folder upload resolves its paths again.
+
 ## Schedule staging cleanup
 
 ```php
@@ -17,7 +21,10 @@ Schedule::command('media-studio:uploads:prune --limit=100')
 
 Run the Laravel scheduler on the application. The command removes staging data
 for completed, cancelled and expired sessions in batches. Accepted originals are
-kept.
+kept. If storage is unavailable, the command exits with a failure status and
+leaves the session eligible again after five minutes. Other eligible sessions
+can continue in the meantime. Install the cleanup retry migration before running
+workers or schedulers on Studio 0.3.2.
 
 ## Recover interrupted upload writes
 

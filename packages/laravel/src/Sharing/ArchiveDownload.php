@@ -189,7 +189,7 @@ final class ArchiveDownload
         $names = [];
         do {
             $batch = DB::table('fms_entries')->where('workspace_id', $workspace->id)->where('parent_id', $row->id)
-                ->whereNull('trashed_at')->where('id', '>', $last)->orderBy('id')->limit(100)
+                ->whereNull('trashed_at')->whereNull('purging_at')->where('id', '>', $last)->orderBy('id')->limit(100)
                 ->get(['id', 'public_id', 'parent_id', 'revision', 'current_version_id', 'kind', 'source_kind', 'name']);
             foreach ($this->sources->visible($workspace, $principal, $batch->all()) as $child) {
                 yield from $this->walkEntry($workspace, $principal, $child, $path.'/'.$this->uniqueName($child, $names), $depth + 1);

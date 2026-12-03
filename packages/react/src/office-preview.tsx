@@ -21,8 +21,9 @@ export function mountOfficePreview(host: HTMLElement, options: OfficePreviewMoun
   const failed = () => {if (!disposed) options.onError();};
   const rendered = () => {
     if (ready || disposed || !parsed) return;
-    // A parsing-complete event can precede layout. Wait for actual page/cell/slide DOM.
-    if (!host.querySelector('.de-page,.de-slide,.de-cell,.de-grid-view')) return;
+    // The engine adds a .de-slide placeholder before its worker returns the model.
+    // Wait for rendered slide content or a per-slide error, including on blank slides.
+    if (!host.querySelector('.de-page,.de-slide-inner,.de-slide.de-ph,.de-cell,.de-grid-view')) return;
     ready = true;
     observer?.disconnect();
     options.onReady();

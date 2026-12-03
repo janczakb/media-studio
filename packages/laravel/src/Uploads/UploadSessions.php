@@ -409,7 +409,7 @@ final class UploadSessions
         return DB::transaction(function () use ($row): bool {
             DB::table('fms_upload_parts')->where('session_id', $row->id)->delete();
 
-            return DB::table('fms_upload_sessions')->where('id', $row->id)->whereNull('cleaned_at')->update(['cleaned_at' => now()]) === 1;
+            return DB::table('fms_upload_sessions')->where('id', $row->id)->whereNull('cleaned_at')->update(['cleaned_at' => now(), 'next_cleanup_at' => null]) === 1;
         });
     }
 }

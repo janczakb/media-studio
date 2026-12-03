@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace UseFlex\MediaStudio\Http;
 
-use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +14,7 @@ use UseFlex\MediaStudio\Access\WorkspaceAccess;
 use UseFlex\MediaStudio\Delivery\DeliveryResource;
 use UseFlex\MediaStudio\Identity\Principal;
 use UseFlex\MediaStudio\Sharing\ArchiveDownload;
-use UseFlex\MediaStudio\Sharing\PrepareArchive;
+use UseFlex\MediaStudio\Sharing\DispatchArchive;
 use UseFlex\MediaStudio\Sharing\Shares;
 
 final class ArchiveController
@@ -57,14 +56,7 @@ final class ArchiveController
                 'created_at' => now(), 'updated_at' => now(),
             ]);
         }, 3);
-        $job = new PrepareArchive($id);
-        $job->onConnection(config('media-studio.downloads.connection'))->onQueue(config('media-studio.downloads.queue'));
-        try {
-            app(Dispatcher::class)->dispatch($job);
-        } catch (\Throwable $exception) {
-            DB::table('fms_archive_jobs')->where('id', $id)->where('state', 'queued')->update(['state' => 'failed', 'updated_at' => now()]);
-            throw $exception;
-        }
+        app(DispatchArchive::class)->submit($id);
 
         return response()->json(['id' => $id, 'state' => DB::table('fms_archive_jobs')->where('id', $id)->value('state')], 202)->header('Cache-Control', 'private, no-store');
     }

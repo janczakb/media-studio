@@ -26,9 +26,7 @@ final class VerifiedStreamCopy
                 throw new RuntimeException('source_changed');
             }
             $length = strlen($chunk);
-            if (fwrite($output, $chunk) !== $length) {
-                throw new RuntimeException('source_unavailable');
-            }
+            self::writeFully($output, $chunk);
             $remaining -= $length;
             if ($hash !== null) {
                 hash_update($hash, $chunk);
@@ -49,6 +47,20 @@ final class VerifiedStreamCopy
         }
         if (! fflush($output)) {
             throw new RuntimeException('source_unavailable');
+        }
+    }
+
+    /** @param resource $output */
+    public static function writeFully(mixed $output, string $bytes): void
+    {
+        $length = strlen($bytes);
+        $offset = 0;
+        while ($offset < $length) {
+            $written = fwrite($output, $offset === 0 ? $bytes : substr($bytes, $offset));
+            if ($written === false || $written === 0) {
+                throw new RuntimeException('source_unavailable');
+            }
+            $offset += $written;
         }
     }
 }

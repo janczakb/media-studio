@@ -154,7 +154,7 @@ final class StudioController
             abort_if($cursor === null, 422, 'Invalid search cursor.');
         }
 
-        $query = DB::table('fms_entries')->where('workspace_id', $scope->id)->whereNull('trashed_at');
+        $query = DB::table('fms_entries')->where('workspace_id', $scope->id)->whereNull('trashed_at')->whereNull('purging_at');
         if (config('media-studio.application_files.enabled') === true) {
             $query->where('source_kind', 'managed');
         }

@@ -145,20 +145,26 @@ final class WorkspaceRetirement
                         return $folder;
                     });
                 }
-                for ($i = 0; $i < 5; $i++) {
-                    $entries = DB::table('fms_entries as e')->where('e.workspace_id', $w->id);
-                    if ($target) {
-                        $entries->where(fn ($q) => $q->whereNull('e.parent_id')->orWhereIn('e.parent_id', DB::table('fms_entries')->select('id')->where('workspace_id', $target->id)))->orderBy('e.id');
-                    } else {
-                        $entries->whereNotExists(fn ($q) => $q->selectRaw('1')->from('fms_entries as c')->whereColumn('c.parent_id', 'e.id'))->orderByDesc('e.id');
-                    }
-                    $entry = $entries->first();
-                    if (! $entry) {
+                $entries = DB::table('fms_entries as e')->where('e.workspace_id', $w->id);
+                if ($target) {
+                    $entries->where(fn ($query) => $query->whereNull('e.parent_id')
+                        ->orWhereExists(DB::table('fms_entries as p')->selectRaw('1')->whereColumn('p.id', 'e.parent_id')
+                            ->where('p.workspace_id', $target->id)))->orderBy('e.id');
+                } else {
+                    $entries->whereNotExists(DB::table('fms_entries as c')->selectRaw('1')->whereColumn('c.parent_id', 'e.id'))->orderByDesc('e.id');
+                }
+                $remaining = 5;
+                while ($remaining > 0) {
+                    $ready = (clone $entries)->limit($remaining)->get();
+                    if ($ready->isEmpty()) {
                         abort_if(DB::table('fms_entries')->where('workspace_id', $w->id)->exists(), 409, 'The folder hierarchy cannot be traversed.');
                         $this->phase($o, 'extras');
                         break;
                     }
-                    $this->entry($o, $w, $target, $entry);
+                    foreach ($ready as $entry) {
+                        $this->entry($o, $w, $target, $entry);
+                    }
+                    $remaining -= $ready->count();
                 }
             } elseif ($o->phase === 'extras') {
                 $session = DB::table('fms_upload_sessions')->where('workspace_id', $w->id)->whereNull('cleaned_at')->orderBy('id')->first();

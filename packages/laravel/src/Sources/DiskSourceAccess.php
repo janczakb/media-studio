@@ -16,13 +16,15 @@ final class DiskSourceAccess
         if ($external === []) {
             return $rows;
         }
-        $mappings = DB::table('fms_disk_sources')->where('workspace_id', $workspace->id)->whereIn('entry_id', array_column($external, 'id'))->whereNull('missing_at')->get()->groupBy('mount_key');
+        $mappings = DB::table('fms_disk_sources')->where('workspace_id', $workspace->id)->whereIntegerInRaw('entry_id', array_column($external, 'id'))->whereNull('missing_at')
+            ->get(['entry_id', 'mount_key', 'mount_revision'])->groupBy('mount_key');
         $allowed = [];
         foreach ($mappings as $key => $members) {
             $mount = DiskMount::find((string) $key);
             if ($mount !== null && $mount->allows($workspace, $principal)) {
+                $revision = $mount->revision();
                 foreach ($members as $member) {
-                    if ($member->mount_revision === $mount->revision()) {
+                    if ($member->mount_revision === $revision) {
                         $allowed[$member->entry_id] = true;
                     }
                 }
