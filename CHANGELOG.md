@@ -20,6 +20,7 @@
 
 - Protect tracked media references during workspace deletion. Retrying the same removal request returns the original operation.
 - Keep archive cleanup receipts while a worker may still be writing, and prevent delayed search tasks or assistant timeouts from overwriting newer state.
+- Keep workspace member search open while remote matches load.
 - Restore the Move action in File information using the same permission checks as the library.
 - Keep share analytics layouts steady and align controls in Shared links, including visit counts and action buttons.
 

@@ -2150,8 +2150,10 @@ test('adding twelve lazy interface catalogs only calls the selected loader',asyn
 
 test('a failed emoji dataset falls back to the separate English asset',async()=>{
  const {page,errors}=await preview(1440,{locale:'de-DE'},{workspaceIdentity:true});try{
-  await page.route('**/emoji-data-de.js',route=>route.fulfill({status:503,contentType:'text/javascript',body:'unavailable'}));
+  await page.route(url=>url.pathname==='/emoji-data-de.js',route=>route.fulfill({status:503,contentType:'text/javascript',body:'unavailable'}));
+  const fallback=page.waitForResponse(response=>new URL(response.url()).pathname==='/emoji-data-en.js'&&response.ok());
   await page.getByRole('button',{name:'Account menu',exact:true}).click();await page.getByRole('menuitem',{name:'New workspace',exact:true}).click();await page.getByRole('button',{name:'Continue',exact:true}).click();await page.getByRole('button',{name:'Choose workspace icon'}).click();
+  await fallback;
   const picker=page.getByRole('dialog',{name:'Workspace icon',exact:true});await expect(picker.getByRole('gridcell').first()).toBeVisible();await picker.getByRole('textbox').fill('rocket');await expect(picker.getByRole('gridcell',{name:'rocket',exact:true})).toBeVisible();assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });

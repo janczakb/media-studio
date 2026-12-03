@@ -134,4 +134,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
       # Exercise the same prebuilt Studio assets users receive through Composer.
       - run: node --test --test-concurrency=1 tests/browser/management.test.mjs tests/browser/members.test.mjs tests/browser/photos.test.mjs
+      - name: Check workspace people search and keyboard search
+        run: >-
+          node --test --test-concurrency=1
+          --test-name-pattern='team picker searches|a failed emoji dataset|dock opens a full-screen|slow upward scrolling'
+          tests/browser/navigation.test.mjs tests/browser/spotlight-navigation.test.mjs
       - run: npm --prefix packages/browser-extension test
