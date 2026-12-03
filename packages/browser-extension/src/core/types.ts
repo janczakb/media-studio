@@ -7,7 +7,7 @@ export interface Preferences {locale:'en'|'pl';theme:'light'|'dark'|'system';hig
 export const defaults:Preferences={locale:'en',theme:'system',highResolution:true,askDestination:true,quickMode:'off',altRightClick:true,retina:true,screenshotFormat:'png',scrollDelay:500,excludedUrls:[],excludedHosts:[],maxDownloadBytes:64*1024*1024,concurrency:2,shortcuts:defaultShortcuts,browserSession:false};
 export type JobState='queued'|'downloading'|'uploading'|'paused'|'error'|'done'|'cancelled';
 export interface CaptureTagInput {id?:string;name?:string;}
-export interface Job {id:string;connectionId:string;parent:string|null;asset:Asset;state:JobState;loaded:number;size:number;attempts:number;error:string|null;session:string|null;entry:string|null;updatedAt:number;createdAt:number;nextAttemptAt:number;tags:string[];tagRefs?:CaptureTagInput[];description:string;}
+export interface Job {id:string;attemptId?:string|null;connectionId:string;parent:string|null;asset:Asset;state:JobState;loaded:number;size:number;attempts:number;error:string|null;session:string|null;entry:string|null;updatedAt:number;createdAt:number;nextAttemptAt:number;tags:string[];tagRefs?:CaptureTagInput[];description:string;}
 export interface StoredBlob {id:string;blob:Blob;}
 export interface Pairing {id:string;code:string;verificationUrl:string;verifier:string;apiBase:string;expiresAt:number;nextPollAt:number;}
 export interface Snapshot {connections:Omit<Connection,'token'>[];preferences:Preferences;jobs:Job[];pairing:Omit<Pairing,'verifier'>|null;}

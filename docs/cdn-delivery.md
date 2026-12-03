@@ -14,6 +14,8 @@ Delivery is optional and disabled by default. No CDN account, bucket or public h
 | `expiry` | Studio issues a time-limited S3/CDN address. An already-issued address can remain usable until expiry. |
 | `public` | Explicitly public objects with stable versioned URLs. Removing a Studio share does not make those objects private. |
 
+If the Worker cache is unavailable, the Worker can still read authorized media from R2. Downloads and byte-range responses bypass the inline cache.
+
 A transfer already in progress cannot be taken back. None of these modes prevents someone from saving content they were allowed to preview. CDN cache invalidation does not replace access checks.
 
 ## Configure profiles

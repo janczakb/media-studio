@@ -42,7 +42,7 @@ scheduler. Use an asynchronous queue in production:
 
 Run a worker on that queue with a timeout longer than the job's 120-second timeout
 and a retry-after longer than the worker timeout. The maintenance command retries
-lost dispatches in bounded batches. A `sync` host connection is never used for
+lost dispatches after five minutes. It selects up to ten eligible operations per run, excluding active worker leases. A brief queue outage does not erase the operation or its checkpoint. A `sync` host connection is never used for
 large deletion work inside the HTTP request; scheduler maintenance advances it
 in bounded passes instead. For substantial libraries configure a real queue.
 

@@ -1,6 +1,6 @@
 {
   "name": "@useflex/media-studio-cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Import files and image conversions into FLEX Media Studio.",
   "type": "module",
   "bin": { "flex-studio": "./cli.mjs" },

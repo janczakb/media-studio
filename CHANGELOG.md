@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1 — 2026-12-03
+
+### Fixed
+
+- Resume workspace removal after queue outages. Maintenance picks eligible operations before applying the batch limit, and concurrent retry requests cannot reset an operation that has already resumed.
+- Keep workspace upload slots moving when a waiting upload is paused or cancelled, even if the previous upload finishes at the same time.
+- FLEX Capture 0.1.2 preserves upload receipts across pause, retry and background recovery. Delayed progress updates cannot overwrite newer transfer state. Expired screenshot batches release local storage once their blobs are no longer needed.
+- CLI 0.1.1 bounds JSON responses from Studio while streaming and reports oversized or malformed responses as transfer errors.
+- The Cloudflare delivery worker reads authorized media from R2 when its cache is unavailable. Attachments bypass the inline cache.
+
 ## 0.3.0 — 2026-12-03
 
 ### Added

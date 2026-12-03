@@ -30,10 +30,11 @@ final class WorkspaceOperationsController
     public function retry(Request $request, string $operation, WorkspaceRetirement $service)
     {
         $o = $this->find($request, $operation);
-        abort_unless($o->state === 'failed', 409);
-        DB::table('fms_workspace_operations')->where('id', $operation)->where('state', 'failed')->update(['state' => 'queued', 'error' => null]);
+        abort_unless(DB::table('fms_workspace_operations')->where('id', $o->id)->where('state', 'failed')->update([
+            'state' => 'queued', 'error' => null, 'dispatched_at' => null, 'updated_at' => now(),
+        ]) === 1, 409);
 
-        return response()->json($service->card($this->find($request, $operation)));
+        return response()->json($service->card($this->find($request, $operation)))->header('Cache-Control', 'private, no-store');
     }
 
     private function find(Request $request, string $id): object

@@ -114,3 +114,34 @@ test('rebuild resumes the ordinary source and skips accepted chunks', async t =>
   assert.deepEqual(chunks[0].bytes, Buffer.alloc(4, 42));
   assert.match(chunks[0].headers['x-part-sha256'], /^[0-9a-f]{64}$/);
 });
+
+test('Studio JSON response limits apply to declared and streamed bodies', async t => {
+  const {StudioClient} = await import('../../packages/cli/studio-client.mjs');
+  const payload = JSON.stringify({result: {structuredContent: {data: 'x'.repeat(2 * 1024 * 1024)}}});
+  const backend = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const {params} = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    response.setHeader('content-type', 'application/json');
+    if (params.name === 'valid') {
+      response.end(JSON.stringify({result: {structuredContent: {ok: true}}}));
+    } else if (params.name === 'invalid-result') {
+      response.end(JSON.stringify({result: {content: [{text: 'not JSON'}]}}));
+    } else if (params.name === 'declared') {
+      response.setHeader('content-length', Buffer.byteLength(payload));
+      response.end(payload);
+    } else {
+      response.write(payload.slice(0, 1024));
+      response.end(payload.slice(1024));
+    }
+  });
+  await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => backend.close(resolve)));
+  const client = new StudioClient(`http://127.0.0.1:${backend.address().port}/mcp`, 'integration-token');
+
+  for (const mode of ['declared', 'streamed']) {
+    await assert.rejects(client.tool(mode, {}, false), {status: 413, message: /larger than 2 MiB/});
+  }
+  await assert.rejects(client.tool('invalid-result', {}, false), {status: 502, message: /invalid tool result/});
+  assert.deepEqual(await client.tool('valid', {}, false), {ok: true});
+});

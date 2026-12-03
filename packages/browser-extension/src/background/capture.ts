@@ -3,7 +3,6 @@ import {rememberBatch,read} from '../core/storage';
 import {httpUrl,safeName} from '../core/urls';
 import type {CaptureBatch} from '../core/types';
 import {preferences} from './settings';
-import {persistBlob} from './queue';
 export async function activeTab():Promise<Tab>{const tab=(await ext.tabs.query({active:true,currentWindow:true}))[0];if(!tab?.id||!httpUrl(tab.url??''))throw new Error('Open a normal website first. Browser settings and extension pages cannot be captured.');return tab;}
 export async function content<T>(tabId:number,type:string,values:Record<string,unknown>={}):Promise<T>{const response=await ext.tabs.sendMessage<{ok:boolean;data?:T;error?:string}>(tabId,{type,...values});if(!response?.ok)throw new Error(response?.error??'Page unavailable.');return response.data as T;}
 export async function inject(tab:Tab):Promise<void>{if(!tab.id)throw new Error('Tab unavailable.');await ext.scripting.executeScript({target:{tabId:tab.id},files:['content.js']});}
@@ -28,6 +27,6 @@ export async function screenshot(tab:Tab,mode:'visible'|'full',rect?:{x:number;y
  }finally{bitmap.close();}
  }
  if(!canvas)throw new Error('Screenshot unavailable.');const blob=await canvas.convertToBlob({type:p.screenshotFormat==='jpeg'?'image/jpeg':'image/png',quality:.9});
- const id=crypto.randomUUID();await persistBlob(id,blob);const batch:CaptureBatch={id,title:tab.title??'Screenshot',url:tab.url!,createdAt:Date.now(),truncated:false,assets:[{id,url:tab.url!,previewUrl:null,localBlobId:id,name:safeName(tab.title??'Screenshot')+(p.screenshotFormat==='jpeg'?'.jpg':'.png'),kind:'image',width:canvas.width,height:canvas.height,pageUrl:tab.url!,description:''}]};await rememberBatch(batch);await openManager(id);
+ const id=crypto.randomUUID();const batch:CaptureBatch={id,title:tab.title??'Screenshot',url:tab.url!,createdAt:Date.now(),truncated:false,assets:[{id,url:tab.url!,previewUrl:null,localBlobId:id,name:safeName(tab.title??'Screenshot')+(p.screenshotFormat==='jpeg'?'.jpg':'.png'),kind:'image',width:canvas.width,height:canvas.height,pageUrl:tab.url!,description:''}]};await rememberBatch(batch,{id,blob});await openManager(id);
  }finally{canvas=null;if(prepared)await content(tab.id!,'content.restore').catch(()=>{});capturing=false;}
 }

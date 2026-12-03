@@ -60,19 +60,26 @@ export async function serve(request, env, context, cache = null) {
   const bucket = env[mapping.binding];
   const objectKey = (mapping.prefix || '') + ticket.key;
   const range = request.headers.get('Range');
-  const cacheUrl = new URL(request.url); cacheUrl.search = '?version=' + ticket.cache;
-  const source = await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify([mapping.binding,mapping.prefix || '',env.CACHE_NAMESPACE || 'v1'])));
-  cacheUrl.searchParams.set('source',Array.from(new Uint8Array(source),x => x.toString(16).padStart(2,'0')).join(''));
-  const cacheRequest = new Request(cacheUrl, {method:'GET'});
-  // Full small inline objects only; large downloads and range responses never enter this cache.
-  if (!range && !ticket.download && cache) {
-    const hit = await cache.match(cacheRequest);
-    if (hit) {
-      const headers = headersFor(ticket, responseHeaders);
-      headers.set('Content-Length',hit.headers.get('Content-Length'));
-      if (request.method === 'HEAD') await hit.body?.cancel();
-      return new Response(request.method === 'HEAD' ? null : hit.body, {headers});
-    }
+  // Cache is optional. Only full inline objects can use it after authorization.
+  const cacheEligible = cache && !range && !ticket.download && safeInline.test(ticket.mime);
+  let cacheRequest;
+  if (cacheEligible) {
+    const cacheUrl = new URL(request.url);
+    cacheUrl.search = '?version=' + ticket.cache;
+    const source = await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify([mapping.binding,mapping.prefix || '',env.CACHE_NAMESPACE || 'v1'])));
+    cacheUrl.searchParams.set('source',Array.from(new Uint8Array(source),x => x.toString(16).padStart(2,'0')).join(''));
+    cacheRequest = new Request(cacheUrl, {method:'GET'});
+    try {
+      const hit = await cache.match(cacheRequest);
+      const length = hit?.headers.get('Content-Length');
+      if (hit && length !== null) {
+        const headers = headersFor(ticket, responseHeaders);
+        headers.set('Content-Length',length);
+        if (request.method === 'HEAD') await hit.body?.cancel();
+        return new Response(request.method === 'HEAD' ? null : hit.body, {headers});
+      }
+      await hit?.body?.cancel();
+    } catch { /* Read authorized content from R2 if the cache cannot serve it. */ }
   }
   try {
     if (range) {
@@ -93,11 +100,11 @@ export async function serve(request, env, context, cache = null) {
     if (!object) return reject(404);
     const headers = headersFor(ticket,{...responseHeaders,'Content-Length':String(object.size)});
     const response = new Response(request.method === 'HEAD' ? null : object.body,{headers});
-    if (request.method === 'GET' && !ticket.download && cache && object.size <= Math.max(0,Math.min(10000000,Number(env.MAX_CACHE_BYTES || 2000000)))) {
+    if (request.method === 'GET' && cacheRequest && object.size <= Math.max(0,Math.min(10000000,Number(env.MAX_CACHE_BYTES || 2000000)))) {
       const stored = response.clone();
       stored.headers.set('Cache-Control','public, max-age=31536000, immutable');
       for (const key of ['Access-Control-Allow-Origin','Access-Control-Allow-Credentials','Vary']) stored.headers.delete(key);
-      context.waitUntil(cache.put(cacheRequest,stored).catch(() => {}));
+      context.waitUntil(Promise.resolve().then(() => cache.put(cacheRequest,stored)).catch(() => {}));
     }
     return response;
   } catch { return reject(503); }

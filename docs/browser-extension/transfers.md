@@ -17,7 +17,7 @@ After a batch is saved, open **Transfers** in the manager to see its jobs. The q
 | done | File and capture metadata have been accepted |
 | cancelled | Cancelled locally, with server-session cleanup attempted when applicable |
 
-The progress bar can show all upload bytes sent while metadata is still being saved. Studio thumbnail processing can finish after the transfer is done. For example, a tag-permission failure after upload leaves the file in Studio and the queue records the metadata error. Retry continues the existing job's metadata step.
+The progress bar can show all upload bytes sent while metadata is still being saved. Studio thumbnail processing can finish after the transfer is done. For example, a tag-permission failure after upload leaves the file in Studio and the queue records the metadata error. Retry continues the existing job's metadata step using the accepted entry. Starting with FLEX Capture 0.1.2, recovery preserves the latest upload receipt and discards late updates from an earlier attempt.
 
 ## Pause, resume and cancel
 
@@ -46,6 +46,8 @@ A background alarm checks the queue, and stale active jobs can be returned to qu
 | Concurrent transfers | At most 3, configurable |
 | Retained local blobs | 256 MiB |
 | Maximum individual source download | Configurable up to 128 MiB, further bounded by the server policy |
+
+Capture keeps the current batch and four other recent batches. It reclaims expired screenshot data as this history rolls over, while retaining sources needed by unfinished jobs. If a screenshot has expired before you queued it, capture it again.
 
 Queue admission also applies a 256 MiB budget based on job sizes already known at admission. Newly discovered remote sizes can require capacity checks later when bytes are stored. Finish jobs and clear completed history before starting another large batch.
 

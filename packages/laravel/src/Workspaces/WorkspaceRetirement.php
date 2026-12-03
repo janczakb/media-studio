@@ -76,12 +76,22 @@ final class WorkspaceRetirement
 
     public function dispatch(string $id): void
     {
-        if (DB::table('fms_workspace_operations')->where('id', $id)->whereIn('state', ['queued', 'working'])->where(fn ($q) => $q->whereNull('dispatched_at')->orWhere('dispatched_at', '<', now()->subMinutes(5)))->update(['dispatched_at' => now()]) !== 1) {
+        $now = now();
+        if (DB::table('fms_workspace_operations')->where('id', $id)->whereIn('state', ['queued', 'working'])
+            ->where(fn ($query) => $query->whereNull('lease_until')->orWhere('lease_until', '<=', $now))
+            ->where(fn ($query) => $query->whereNull('dispatched_at')->orWhere('dispatched_at', '<=', $now->copy()->subMinutes(5)))
+            ->update(['dispatched_at' => $now]) !== 1) {
             return;
         }
+
         $job = new RetireWorkspaceJob($id);
         $job->onConnection(config('media-studio.workspaces.operations.connection'))->onQueue(config('media-studio.workspaces.operations.queue', 'media'));
-        app(Dispatcher::class)->dispatch($job);
+        try {
+            app(Dispatcher::class)->dispatch($job);
+        } catch (Throwable $error) {
+            // An acknowledged dispatch may already have reached the queue. The worker's lease deduplicates it.
+            report($error);
+        }
     }
 
     public function card(object $o): array

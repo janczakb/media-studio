@@ -34,6 +34,41 @@ async function retry(operation) {
   }
 }
 
+async function readJson(response) {
+  const maxBytes = 2 * 1024 * 1024;
+  if (Number(response.headers.get('content-length')) > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new StudioError('Studio returned a response larger than 2 MiB.', 413);
+  }
+  if (!response.body) throw new StudioError('Studio returned an empty JSON response.', 502);
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new StudioError('Studio returned a response larger than 2 MiB.', 413);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof StudioError) throw error;
+    throw new StudioError('Connection interrupted while reading the Studio response.', 0);
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+  } catch {
+    throw new StudioError('Studio returned an invalid JSON response.', 502);
+  }
+}
+
 export async function fileDigest(file, range = {}) {
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(file, range)) hash.update(bytes);
@@ -104,12 +139,19 @@ export class StudioClient {
     const call = async () => {
       const response = await this.request(this.endpoint, {method: 'POST', headers: {'content-type': 'application/json'},
         body: JSON.stringify({jsonrpc: '2.0', id: ++this.#id, method: 'tools/call', params: {name, arguments: args}})});
-      const reply = await response.json();
-      if (reply.error || reply.result?.isError) {
-        const code = reply.result?.content?.[0]?.text?.match(/^[a-z_]+(?=:)/)?.[0];
+      const reply = await readJson(response);
+      const result = reply?.result;
+      const text = result?.content?.[0]?.text;
+      if (reply?.error || result?.isError) {
+        const code = typeof text === 'string' ? text.match(/^[a-z_]+(?=:)/)?.[0] : undefined;
         throw new StudioError(name + ' failed' + (code ? ' (' + code + ')' : '') + '.', code === 'rate_limited' ? 429 : 400);
       }
-      return reply.result?.structuredContent ?? JSON.parse(reply.result?.content?.[0]?.text);
+      if (result?.structuredContent != null) return result.structuredContent;
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new StudioError('Studio returned an invalid tool result.', 502);
+      }
     };
     return safe ? retry(call) : call();
   }
@@ -170,7 +212,7 @@ export class StudioClient {
       const data = multipart(fields);
       return this.request(this.transferPath(path), {...data, method: 'POST', headers: {...data.headers, 'idempotency-key': key}});
     });
-    return response.json();
+    return readJson(response);
   }
 
   async #chunks(workspace, parent, group, key, direct) {

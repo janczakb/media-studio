@@ -58,3 +58,21 @@ test('worker permits embedding only from configured application origins',async()
   assert.match(response.headers.get('Content-Security-Policy'),/frame-ancestors 'self' https:\/\/studio\.example\.invalid https:\/\/other\.example\.invalid/);
   assert.equal(response.headers.get('Access-Control-Allow-Origin'),null);
 });
+
+test('authorized media remains readable during cache failures and attachments bypass cache', async () => {
+    const env = environment();
+    let lookups = 0;
+    let writes = 0;
+    const cache = {
+        async match() { lookups++; throw new Error('Cache unavailable'); },
+        async put() { writes++; throw new Error('Cache unavailable'); },
+    };
+    const inline = await serve(request(), env, context, cache);
+    assert.equal(await inline.text(), 'PNG-data');
+    const attachment = await serve(request({mime: 'application/octet-stream'}), env, context, cache);
+    assert.match(attachment.headers.get('Content-Disposition'), /^attachment/);
+    assert.equal(await attachment.text(), 'PNG-data');
+    assert.equal(env.reads, 2);
+    assert.equal(lookups, 1);
+    assert.equal(writes, 1);
+});

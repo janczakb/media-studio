@@ -160,3 +160,31 @@ test('pause all suppresses automatic backoff retries until resumed',async()=>{
  const q=createTransferQueue({transport:transport({ordinary:async()=>{if(++attempts===1)throw new TransferHttpError(503,'retry');return entry;}})});
  try {const[id]=q.enqueue([new File(['x'],'one')],{workspaceId:'one',parentId:null});await until(()=>attempts===1&&q.getItem(id).state==='queued');q.pauseAll();await sleep(650);assert.equal(attempts,1);q.resumeAll();await until(()=>q.getItem(id).state==='completed');assert.equal(attempts,2);}finally{q.destroy()}
 });
+
+test('cancelling a waiting transfer still lets the next transfer acquire the workspace slot', async () => {
+    const starts = [];
+    let releaseFirst;
+    let cancelledId;
+    const first = new Promise(resolve => { releaseFirst = resolve; });
+    const q = createTransferQueue({ concurrency: 3, onComplete(_entry, item) {
+        if (item.name === 'first.txt') queueMicrotask(() => q.cancel(cancelledId));
+    }, transport: transport({
+        policy: async () => ({ ...policy, maxConcurrent: 1 }),
+        ordinary: async (workspace, parent, file) => {
+            starts.push(file.name);
+            if (file.name === 'first.txt') await first;
+            return entry;
+        },
+    }) });
+    try {
+        const ids = q.enqueue(['first', 'cancelled', 'last'].map(name => new File(['x'], name + '.txt')), { workspaceId: 'one', parentId: null });
+        cancelledId = ids[1];
+        await until(() => starts.length === 1);
+        // The completion callback queues cancellation before synchronous slot handoff.
+        releaseFirst();
+        await until(() => q.getItem(ids[2])?.state === 'completed');
+        assert.deepEqual(starts, ['first.txt', 'last.txt']);
+    } finally {
+        q.destroy();
+    }
+});

@@ -2,6 +2,7 @@
 
 namespace UseFlex\MediaStudio\Tests;
 
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -123,6 +124,39 @@ final class WorkspaceRetirementTest extends TestCase
         DB::table('fms_memberships')->where('workspace_id', $wid)->update(['role' => 'owner']);
         $this->postJson('/media-studio/api/v1/workspace-operations/'.$op.'/retry')->assertOk();
         $this->finish($op);
+    }
+
+    public function test_maintenance_dispatches_ready_work_after_a_queue_failure_even_with_a_full_batch_of_ineligible_rows(): void
+    {
+        $this->freezeTime();
+        config(['media-studio.workspaces.operations.connection' => 'database']);
+        $source = $this->workspace('Remove');
+        $dispatch = $this->mock(Dispatcher::class);
+        $dispatch->shouldReceive('dispatch')->once()->andThrow(new \RuntimeException('Queue unavailable'));
+
+        $id = $this->postJson($this->url($source, 'retirement'), ['confirmName' => 'Remove', 'mode' => 'delete'])
+            ->assertAccepted()->json('id');
+        $row = (array) DB::table('fms_workspace_operations')->where('id', $id)->first();
+        $this->assertSame(now()->toDateTimeString(), $row['dispatched_at']);
+
+        $blocked = [];
+        for ($i = 0; $i < 11; $i++) {
+            $blocked[] = array_replace($row, [
+                'id' => (string) Str::ulid(),
+                'updated_at' => now()->subMinutes(10),
+                'dispatched_at' => $i < 10 ? now()->addMinute() : null,
+                'lease_until' => $i === 10 ? now()->addMinutes(10) : null,
+            ]);
+        }
+        DB::table('fms_workspace_operations')->insert($blocked);
+
+        $this->artisan('media-studio:workspaces:maintain')->assertSuccessful();
+        $this->travel(5)->minutes();
+        $dispatch->shouldReceive('dispatch')->once()->andReturnNull();
+        $this->artisan('media-studio:workspaces:maintain')->assertSuccessful();
+
+        $this->assertDatabaseHas('fms_workspace_operations', ['id' => $id, 'dispatched_at' => now()]);
+        $this->assertDatabaseHas('fms_workspace_operations', ['id' => $blocked[10]['id'], 'dispatched_at' => null]);
     }
 
     private function finish(string $id): void

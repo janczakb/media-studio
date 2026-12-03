@@ -13,7 +13,12 @@ final class MaintainWorkspaces extends Command
 
     public function handle(WorkspaceRetirement $service): int
     {
-        foreach (DB::table('fms_workspace_operations')->whereIn('state', ['queued', 'working'])->where(fn ($q) => $q->whereNull('lease_until')->orWhere('lease_until', '<', now()))->orderBy('id')->limit(10)->pluck('id') as $id) {
+        $now = now();
+        $eligible = DB::table('fms_workspace_operations')->whereIn('state', ['queued', 'working'])
+            ->where(fn ($query) => $query->whereNull('lease_until')->orWhere('lease_until', '<=', $now))
+            ->where(fn ($query) => $query->whereNull('dispatched_at')->orWhere('dispatched_at', '<=', $now->copy()->subMinutes(5)))
+            ->orderBy('updated_at')->orderBy('id')->limit(10)->pluck('id');
+        foreach ($eligible as $id) {
             $service->dispatch($id);
         }
 

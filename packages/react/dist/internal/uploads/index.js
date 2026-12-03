@@ -235,36 +235,37 @@ function createTransferQueue(options) {
     }
     return promise;
   }
-  async function permit(workspace, limit, signal) {
-    let scope = permits.get(workspace);
-    if (!scope) {
-      scope = { active: 0, waiters: [] };
-      permits.set(workspace, scope);
-    }
-    while (scope.active >= limit) {
-      await new Promise((resolve, reject) => {
-        const wake = () => {
-          signal.removeEventListener("abort", abort);
-          resolve();
-        };
-        const abort = () => {
-          scope.waiters = scope.waiters.filter((fn) => fn !== wake);
-          reject(signal.reason ?? new DOMException("Cancelled", "AbortError"));
-        };
-        scope.waiters.push(wake);
-        signal.addEventListener("abort", abort, { once: true });
-      });
-    }
+  function permit(workspace, limit, signal) {
     signal.throwIfAborted();
-    scope.active++;
-    return () => {
+    const scope = permits.get(workspace) ?? { active: 0, waiters: [] };
+    permits.set(workspace, scope);
+    function release() {
       scope.active--;
-      const wake = scope.waiters.shift();
-      if (wake)
-        wake();
-      else if (scope.active === 0)
+      for (const admit of [...scope.waiters])
+        admit();
+      if (scope.active === 0 && scope.waiters.length === 0)
         permits.delete(workspace);
-    };
+    }
+    return new Promise((resolve, reject) => {
+      function detach() {
+        scope.waiters.splice(scope.waiters.indexOf(admit), 1);
+        signal.removeEventListener("abort", abort);
+      }
+      function abort() {
+        detach();
+        reject(signal.reason);
+      }
+      function admit() {
+        if (scope.active >= limit)
+          return;
+        detach();
+        scope.active++;
+        resolve(release);
+      }
+      scope.waiters.push(admit);
+      signal.addEventListener("abort", abort, { once: true });
+      admit();
+    });
   }
   function schedule() {
     if (destroyed || paused)
@@ -335,6 +336,7 @@ function createTransferQueue(options) {
       throw new Error("File exceeds the chunk upload size limit.");
     const release = await permit(r.item.workspaceId, Math.max(1, Math.min(concurrency, policy.maxConcurrent)), signal);
     try {
+      signal.throwIfAborted();
       change(r, { state: "uploading" });
       let entry;
       if (!chunks) {
